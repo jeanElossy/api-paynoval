@@ -40,7 +40,7 @@
   },
   "dependencies": {
     "@sendgrid/mail": "^8.1.6",
-    "@sentry/node": "^11.16.0",
+    "@sentry/node": "^11.20.0",
     "axios": "^1.21.1",
     "compression": "^1.8.0",
     "connect-timeout": "^1.9.0",
@@ -61,7 +61,7 @@
     "joi": "^17.13.3",
     "js-yaml": "^4.1.0",
     "jsonwebtoken": "^9.0.0",
-    "lru-cache": "^11.5.3",
+    "lru-cache": "^11.5.4",
     "mongoose": "^7.8.14",
     "morgan": "^1.10.0",
     "node-cache": "^5.1.2",
