@@ -192,9 +192,18 @@ const CONTRATS = Object.freeze({
    * dans l'autre sens.
    *
    * Ces textes sont destinés à l'utilisateur : ils ne portent ni identifiant de
-   * document, ni numéro de téléphone, ni donnée de conformité. `recipient` est
-   * un identifiant, jamais une adresse ni un numéro — le backend résout le
-   * canal à partir du compte.
+   * document, ni donnée de conformité. `recipient` est un identifiant, jamais
+   * une adresse ni un numéro — le backend résout le canal à partir du compte.
+   *
+   * ⚠️ UNE EXCEPTION, DÉCIDÉE PAR L'UTILISATEUR (2026-11-04, appliquée aux
+   * notifications le 2026-12-12) : le numéro de MOBILE MONEY d'un dépôt, d'un
+   * retrait ou d'un transfert externe est affiché EN ENTIER dans le message et
+   * dans les variables d'affichage (`methodLabel`, `recipientName`) — c'est le
+   * numéro du titulaire, ou celui qu'il a saisi pour son bénéficiaire, et il
+   * figure déjà sur l'écran de la transaction et le reçu. Il n'apparaît jamais
+   * dans un TITRE, ni dans un champ nommé `phone*` (liste `BANNIS` ci-dessous),
+   * ni dans un journal. Une carte, elle, ne dépasse jamais ses quatre derniers
+   * chiffres. Voir `services/transactions/operationNotificationCopy.js`.
    */
   /**
    * ⚠️ QUATRE CHAMPS AJOUTÉS LE 2026-09-23 — ET LEUR OUBLI A COUPÉ TOUTES LES
