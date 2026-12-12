@@ -23,7 +23,7 @@ const runtime = require("../services/transactions/shared/runtime");
 const { canTransition } = require("../services/transactionStateMachine");
 const logger = require("../utils/logger");
 const { isReferralEligibleMode } = require("../utils/accountMode");
-const { captureSenderReserve, releaseSenderReserve, refundSenderFunds, creditReceiverFunds, creditTreasuryRevenue, resolveTreasuryFromSystemType, normalizeTreasurySystemType, startTxSession, maybeSessionOpts, canUseSharedSession, runInTransaction } = runtime;
+const { captureSenderReserve, creditReceiverFunds, creditTreasuryRevenue, resolveTreasuryFromSystemType, normalizeTreasurySystemType, startTxSession, maybeSessionOpts, canUseSharedSession, runInTransaction } = runtime;
 
 /**
  * Modèles liés PARESSEUSEMENT : chaque accès de propriété va chercher le
@@ -41,6 +41,7 @@ const {
   round2,
   toFloat,
 } = require("../services/transactions/shared/helpers");
+const { returnOutboundFundsOnFailure } = require("../services/transactions/shared/outboundFailureFunds");
 
 const {
   isOutboundExternalFlow,
@@ -618,38 +619,11 @@ async function settleFailureWebhook({
   grossSource,
   notifyCurrency,
 }) {
-  if (isOutboundExternalFlow(tx.flow)) {
-    if (!sourceCurrency) {
-      throw createError(409, "Devise source introuvable sur la transaction");
-    }
-
-    if (!Number.isFinite(grossSource) || grossSource <= 0) {
-      throw createError(409, "Montant source invalide");
-    }
-
-    if (tx.fundsCaptured) {
-      await refundSenderFunds({
-        transaction: tx,
-        senderId: tx.sender,
-        amount: grossSource,
-        currency: sourceCurrency,
-        session,
-      });
-
-      tx.reversedAt = new Date();
-    } else if (tx.fundsReserved && !tx.reserveReleased) {
-      await releaseSenderReserve({
-        transaction: tx,
-        senderId: tx.sender,
-        amount: grossSource,
-        currency: sourceCurrency,
-        session,
-      });
-
-      tx.reserveReleased = true;
-      tx.reserveReleasedAt = new Date();
-    }
-  }
+  // Une seule implémentation pour rendre les fonds (`shared/outboundFailureFunds.js`),
+  // partagée avec le refus du prestataire à la soumission.
+  void sourceCurrency;
+  void grossSource;
+  await returnOutboundFundsOnFailure({ tx, session });
 
   tx.status = "failed";
   tx.providerStatus = payload.status || payload.providerStatus || "FAILED";
