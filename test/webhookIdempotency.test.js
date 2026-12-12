@@ -378,12 +378,14 @@ test("l'adaptateur HTTP ne contient AUCUNE règle de règlement", () => {
     )
   );
 
-  // Les primitives monétaires n'appartiennent qu'au moteur.
+  // Les primitives monétaires n'appartiennent qu'au moteur. Rendre les fonds
+  // d'un envoi en échec passe depuis le 2026-12-12 par UNE fonction partagée
+  // avec le refus à la soumission (`shared/outboundFailureFunds.js`), que le
+  // moteur appelle : elle reste exécutée par le rejeu comme par le direct.
   for (const primitive of [
     "captureSenderReserve",
     "creditReceiverFunds",
-    "refundSenderFunds",
-    "releaseSenderReserve",
+    "returnOutboundFundsOnFailure",
   ]) {
     assert.ok(
       MOTEUR.includes(primitive),

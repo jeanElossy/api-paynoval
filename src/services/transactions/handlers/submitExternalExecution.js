@@ -4,6 +4,8 @@ const createError = require("http-errors");
 
 const runtime = require("../shared/runtime");
 const { canTransition } = require("../../transactionStateMachine");
+const { returnOutboundFundsOnFailure, resolveSourceCurrency } = require("../shared/outboundFailureFunds");
+const { notifyTransactionEvent } = require("../transactionNotificationService");
 const { resolveExecutor } = require("../providers/providerExecutorRegistry");
 
 const { requireMode } = require("../../../utils/accountMode");
@@ -295,12 +297,42 @@ async function submitExternalExecution({ req, transactionId }) {
     },
   };
 
+  /**
+   * REFUS À LA SOUMISSION : LES FONDS SONT RENDUS (2026-12-12). La transaction
+   * passait à `failed` en gardant la réserve de l'expéditeur : argent bloqué,
+   * en silence. Désormais, DANS la même transaction Mongo que le statut, la
+   * réserve est libérée (ou les fonds remboursés s'ils avaient été prélevés),
+   * par la MÊME fonction que le rappel « échec » du prestataire, puis
+   * l'expéditeur est prévenu.
+   *
+   * ⚠️ `runInTransaction` peut REJOUER ce bloc après un conflit : chaque passage
+   * repart des drapeaux d'ORIGINE, sinon un `reserveReleased = true` laissé en
+   * mémoire par un passage annulé ferait sauter la libération au suivant.
+   */
+  const failedByProvider = refusParLePrestataire && tx.status === "failed";
+  const heldBefore = {
+    fundsReserved: tx.fundsReserved,
+    fundsCaptured: tx.fundsCaptured,
+    reserveReleased: tx.reserveReleased,
+    reserveReleasedAt: tx.reserveReleasedAt,
+    reversedAt: tx.reversedAt,
+  };
+
   const session = await startTxSession();
 
   try {
-    await runInTransaction(session, (activeSession) =>
-      tx.save(maybeSessionOpts(activeSession))
-    );
+    await runInTransaction(session, async (activeSession) => {
+      if (failedByProvider) {
+        tx.set(heldBefore);
+        await returnOutboundFundsOnFailure({ tx, session: activeSession });
+      }
+
+      await tx.save(maybeSessionOpts(activeSession));
+
+      if (failedByProvider) {
+        await notifyTransactionEvent(tx, "failed", activeSession, resolveSourceCurrency(tx));
+      }
+    });
   } finally {
     safeEndSession(session);
   }

@@ -481,12 +481,19 @@ async function checkStuckReservations({ limit }) {
   const before = new Date(Date.now() - STUCK_RESERVATION_MS);
   const anomalies = [];
 
+  /**
+   * `failed` et `cancelled` NE SONT PLUS EXCLUS (2026-12-12) : une transaction
+   * terminée en échec ou annulée dont la réserve n'a jamais été libérée est
+   * précisément de l'argent bloqué (cas du refus du prestataire à la
+   * soumission, qui ne rendait rien). L'exclure le rendait invisible.
+   * Signalement seulement : la réconciliation ne corrige rien.
+   */
   const stuck = await Transaction.find({
     fundsReserved: true,
     fundsCaptured: { $ne: true },
     reserveReleased: { $ne: true },
     fundsReservedAt: { $lt: before },
-    status: { $nin: ["cancelled", "failed", "completed", "refunded"] },
+    status: { $nin: ["completed", "refunded"] },
     ...NOT_SANDBOX,
   })
     .select("_id reference status flow fundsReservedAt amount currency")
@@ -503,7 +510,10 @@ async function checkStuckReservations({ limit }) {
       reservedAt: tx.fundsReservedAt,
       amount: decimalToNumber(tx.amount),
       currency: tx.currency || null,
-      detail: "fonds réservés ni capturés ni libérés au-delà du délai",
+      detail:
+        tx.status === "failed" || tx.status === "cancelled"
+          ? `transaction ${tx.status === "failed" ? "échouée" : "annulée"} dont la réserve n'a JAMAIS été libérée : fonds bloqués`
+          : "fonds réservés ni capturés ni libérés au-delà du délai",
     });
   }
 
