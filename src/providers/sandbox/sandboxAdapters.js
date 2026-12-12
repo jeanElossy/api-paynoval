@@ -6,7 +6,7 @@
  * ============================================================================
  *
  * Même INTERFACE que les adapters réels — `{ provider, payout, collect,
- * parseWebhook, mapStatus }` —, mêmes formes de résultat (`ok`,
+ * parseWebhook, lookupAccountName, mapStatus }` —, mêmes formes de résultat (`ok`,
  * `providerReference`, `externalStatus`, `status`, `raw`), même statut
  * canonique. Le moteur ne voit aucune différence : c'est la condition pour que
  * le parcours filmé soit le parcours réel. `test/sandboxAdapters.test.js`
@@ -29,7 +29,7 @@
 const crypto = require("crypto");
 
 const { ACCOUNT_MODES } = require("../../utils/accountMode");
-const { planProviderOutcome } = require("./sandboxScenario");
+const { planProviderOutcome, planNameLookupOutcome, sandboxHolderName } = require("./sandboxScenario");
 
 function defaultDeps() {
   // Paresseux : le service touche la base, l'adapter doit rester chargeable
@@ -39,6 +39,9 @@ function defaultDeps() {
 
   return {
     loadScenario: scenarios.takeScenario,
+    // Lecture SANS consommation : la vérification du nom ne doit pas « jouer »
+    // un scénario « prochaine opération » destiné au versement qui suivra.
+    peekScenario: scenarios.loadScenario,
     scheduleProviderEvent: events.scheduleProviderEvent,
   };
 }
@@ -117,11 +120,39 @@ function makeSandboxAdapter({ rail, realAdapter, deps = null }) {
     };
   }
 
+  /**
+   * Nom du titulaire, en simulation (décision du 2026-12-12). Aucun réseau :
+   * l'issue vient du scénario du compte (`planNameLookupOutcome`), le nom est
+   * FICTIF et déterministe (`sandboxHolderName`). Même forme de réponse que
+   * l'adaptateur réel (`mobilemoney/accountNameLookup.js`).
+   *
+   * Carte : aucune vérification de nom, comme en production.
+   */
+  async function lookupAccountName({ phoneE164, userId, mode } = {}) {
+    if (mode !== ACCOUNT_MODES.SANDBOX) {
+      throw sandboxError(
+        "Vérification de nom de simulation demandée pour un compte live : refusé.",
+        "MODE_MISMATCH",
+        403
+      );
+    }
+
+    if (rail === "card") return { supported: false };
+
+    const { peekScenario } = deps || defaultDeps();
+    const outcome = planNameLookupOutcome({ scenario: await peekScenario(userId) });
+
+    if (outcome !== "FOUND") return { supported: true, outcome };
+
+    return { supported: true, outcome, holder: sandboxHolderName(phoneE164) };
+  }
+
   return Object.freeze({
     provider,
     sandbox: true,
     payout: (input) => execute("payout", input),
     collect: (input) => execute("collect", input),
+    lookupAccountName,
 
     /**
      * Les rappels de simulation ne passent JAMAIS par HTTP : ils sont livrés

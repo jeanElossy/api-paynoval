@@ -311,10 +311,21 @@ async function parseWebhook(req = {}) {
   };
 }
 
+/**
+ * Nom du titulaire (décision du 2026-12-12) : AUCUNE vérification sur le rail
+ * carte. Le numéro de téléphone d'un transfert vers une carte ne sert qu'à
+ * envoyer le lien de réclamation ; il ne désigne pas le titulaire de la carte.
+ * L'expéditeur voit « nom non vérifiable — vérifiez le numéro ».
+ */
+async function lookupAccountName() {
+  return { supported: false };
+}
+
 module.exports = {
   provider: PROVIDER,
   payout,
   collect,
   parseWebhook,
+  lookupAccountName,
   mapStatus,
 };

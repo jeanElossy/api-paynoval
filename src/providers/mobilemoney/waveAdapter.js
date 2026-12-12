@@ -4,6 +4,7 @@ const axios = require("axios");
 const crypto = require("crypto");
 const { verifyHmacWebhook } = require("../../services/transactions/shared/webhookSecurity");
 const { resolveProviderMode } = require("../providerMode");
+const { createAccountNameLookup } = require("./accountNameLookup");
 
 const PROVIDER = "wave";
 
@@ -274,10 +275,19 @@ async function parseWebhook(req = {}) {
   };
 }
 
+/**
+ * Nom du titulaire d'un numéro, vérifié chez l'opérateur avant l'envoi
+ * (décision du 2026-12-12). INACTIF tant que l'opérateur n'est pas
+ * contracté (WAVE_NAME_LOOKUP_ENABLED) : rend `{ supported: false }`,
+ * jamais un nom fabriqué. Voir `accountNameLookup.js`.
+ */
+const lookupAccountName = createAccountNameLookup({ provider: PROVIDER, envPrefix: "WAVE" });
+
 module.exports = {
   provider: PROVIDER,
   payout,
   collect,
   parseWebhook,
+  lookupAccountName,
   mapStatus: canonicalStatus,
 };
