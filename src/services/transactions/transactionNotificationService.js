@@ -39,6 +39,27 @@ const {
 const { resolveTransactionType } = require("../notifications/transactionTypes");
 
 /**
+ * Dépôt, retrait, transfert externe : UNE seule partie PayNoval (2026-12-12).
+ * Logique pure — qui notifier, quel instrument, quel libellé. Voir son en-tête
+ * pour le défaut qu'elle referme.
+ */
+const {
+  beneficiaryDisplay,
+  beneficiaryNameOf,
+  buildHolderMessage,
+  fundsReturnedOf,
+  heroOf,
+  instrumentOf,
+  methodLabel,
+  methodPhraseFr,
+  moneyOf,
+  operationOf,
+  resolveNotificationParties,
+  stageDateOf,
+  stageOf,
+} = require("./operationNotificationCopy");
+
+/**
  * ⚠️ CE SERVICE NE RÉSOUT PLUS AUCUN MODÈLE DU BACKEND — 2026-09-10.
  *
  * Il détenait `Notification` et `Outbox`, résolus sur la connexion des
@@ -423,6 +444,12 @@ async function enqueueUserNotification({
   variables = {},
   scope = "",
   sessOpts = {},
+  /**
+   * Champs ajoutés aux métadonnées (dépôt, retrait, transfert externe) :
+   * `operationType` et `rail`. Vide pour le chemin historique, dont les
+   * métadonnées restent donc exactement celles d'avant.
+   */
+  metaExtra = {},
 }) {
   const recipient = String(recipientId || "");
   const txId = tx?._id?.toString?.() || "";
@@ -438,7 +465,17 @@ async function enqueueUserNotification({
    * au moment où il l'introduit — pas trois sauts plus loin, dans un autre
    * dépôt, où personne ne le relie au changement qui l'a causé.
    */
-  const resolved = resolveTransactionType({ status, role });
+  /**
+   * L'opération choisit la famille : un dépôt ou un retrait a ses propres
+   * types (`DEPOSIT_*`, `WITHDRAWAL_*`). Un transfert — interne ou vers un
+   * tiers — n'appartient à aucune famille et garde exactement ses types.
+   */
+  const resolved = resolveTransactionType({
+    status,
+    role,
+    operationType: tx?.operationType,
+    flow: tx?.flow,
+  });
 
   if (!resolved.matched) {
     logger?.warn?.(
@@ -587,6 +624,7 @@ async function enqueueUserNotification({
           reference: tx?.reference || "",
           role: effectiveRole,
           category: "transaction",
+          ...(metaExtra && typeof metaExtra === "object" ? metaExtra : {}),
         },
 
         data: {
@@ -599,12 +637,203 @@ async function enqueueUserNotification({
             reference: tx?.reference || "",
             role: effectiveRole,
             category: "transaction",
+            ...(metaExtra && typeof metaExtra === "object" ? metaExtra : {}),
           },
         },
       },
     },
     sessOpts?.session || null
   );
+}
+
+/**
+ * Langue du titulaire, avec la MÊME règle que le backend
+ * (`dispatch.resolveLocale`) : `en` exactement, sinon le français. Les deux
+ * services lisent le même champ de la même base ; s'ils l'interprétaient
+ * différemment, le libellé de l'instrument (« carte » / « card ») ne serait
+ * pas dans la langue du message qui l'affiche.
+ */
+function holderLanguage(user) {
+  return String(user?.preferences?.language || "").trim().toLowerCase() === "en" ? "en" : "fr";
+}
+
+/**
+ * Notifie la SEULE partie PayNoval d'un dépôt, d'un retrait ou d'un transfert
+ * vers un mobile money ou une carte.
+ *
+ * Ce qui part, et pourquoi :
+ *   · le type du catalogue de l'opération (`DEPOSIT_*`, `WITHDRAWAL_*` ; le
+ *     transfert garde `TRANSACTION_*`) — c'est lui qui porte la préférence, les
+ *     canaux et le gabarit côté backend ;
+ *   · un titre et un message FRANÇAIS justes (`buildHolderMessage`) ;
+ *   · des variables pour le gabarit anglais intégré du backend ;
+ *   · `operationType` et `rail` dans les données et les métadonnées, pour que
+ *     le backend choisisse son reçu ;
+ *   · pour un dépôt ou un retrait, un bloc `receipt` de CHAMPS NOMMÉS, lu par
+ *     le reçu e-mail. Aucune adresse e-mail dans tout cela : le titulaire est
+ *     chargé sans elle.
+ */
+async function notifyHolder({ tx, status, role, sessOpts, scope }) {
+  const txId = tx?._id?.toString?.() || "";
+  const holderId = role === "sender" ? tx?.sender : tx?.receiver;
+
+  const holder = await runtime.User.findById(holderId)
+    .select("_id fullName preferences countryCode country")
+    .lean()
+    .session(sessOpts.session || null);
+
+  if (!holder) {
+    logger?.warn?.("[transactionNotificationService] titulaire introuvable", {
+      txId: txId || null,
+      role,
+      status: String(status || ""),
+      consequence: "aucune notification n'est envoyée pour cette étape",
+    });
+    return;
+  }
+
+  const operation = operationOf(tx);
+  const stage = stageOf(status);
+  const lang = holderLanguage(holder);
+  const instrument = instrumentOf(tx);
+  const money = moneyOf(tx);
+
+  /**
+   * ⚠️ UN MONTANT ILLISIBLE SE TAIT, IL NE VAUT PAS ZÉRO. Les helpers
+   * historiques de ce fichier retombent sur `0` et sur « XOF » ; ici, montant
+   * ou devise absents ⇒ aucune phrase chiffrée, aucune variable `amount`, et le
+   * backend choisit une version sans montant. « 0 FCFA » dans un message
+   * d'argent serait une affirmation fausse.
+   */
+  const hero = heroOf(operation, stage, money);
+  const heroCurrency = hero.currency ? normalizeCurrencyCode(hero.currency) : "";
+  const heroReadable = hero.amount !== null && Boolean(heroCurrency);
+  const amountText = heroReadable ? formatAmount(hero.amount, heroCurrency) : "";
+  const sourceCurrency = money.sourceCurrency ? normalizeCurrencyCode(money.sourceCurrency) : "";
+
+  const fundsReturned = fundsReturnedOf(tx);
+  const balanceCredited = tx?.beneficiaryCredited === true;
+  const label = methodLabel(instrument, lang);
+  const beneficiary = operation === "TRANSFER" ? beneficiaryDisplay(tx, instrument, lang) : "";
+
+  const copy = buildHolderMessage({
+    operation,
+    status,
+    amountText,
+    method: methodPhraseFr(instrument, operation),
+    beneficiary: beneficiaryNameOf(tx) ? beneficiaryDisplay(tx, instrument, "fr") : "",
+    reference: tx?.reference || "",
+    fundsReturned,
+    balanceCredited,
+    cancellationFeeText:
+      money.cancellationFee !== null && sourceCurrency
+        ? formatAmount(money.cancellationFee, sourceCurrency)
+        : "",
+    awaitingClaim: String(tx?.providerStatus || "") === "AWAITING_RECIPIENT_CLAIM",
+  });
+
+  /**
+   * Données jointes (in-app, push) : la forme habituelle, pour ne casser aucun
+   * consommateur (application, gabarits de transfert du backend), mais avec des
+   * parties SANS adresse e-mail. La contrepartie affichée est l'instrument —
+   * ou, pour un transfert, le bénéficiaire et son instrument.
+   */
+  const holderLike = { _id: holder._id, fullName: holder.fullName || "" };
+  const counterpartLike = { fullName: operation === "TRANSFER" ? beneficiary : label };
+
+  const data = {
+    ...buildNotificationData(
+      tx,
+      status,
+      hero.amount,
+      heroCurrency,
+      role === "sender" ? holderLike : counterpartLike,
+      role === "sender" ? counterpartLike : holderLike,
+      {
+        role,
+        locale: holder.preferences?.language || "",
+        countryCode: holder.countryCode || holder.country || "",
+      }
+    ),
+    amount: heroReadable ? hero.amount : null,
+    currency: heroCurrency,
+    displayAmount: amountText,
+    feeCurrency: sourceCurrency,
+    totalCurrency: sourceCurrency,
+    operationType: operation || "",
+    rail: instrument.rail || "",
+    methodLabel: label,
+  };
+
+  if (operation === "DEPOSIT" || operation === "WITHDRAW") {
+    data.receipt = {
+      operationType: operation,
+      rail: instrument.rail || "",
+      methodLabel: label,
+      status: String(status || ""),
+      stage: stage || "",
+      sourceAmount: money.source,
+      sourceCurrency,
+      targetAmount: money.target,
+      targetCurrency: money.targetCurrency ? normalizeCurrencyCode(money.targetCurrency) : "",
+      net: money.net,
+      fee: money.fee,
+      cancellationFee: money.cancellationFee,
+      fundsReturned,
+      balanceCredited,
+      when: stageDateOf(tx, stage),
+    };
+  }
+
+  const variables = {
+    firstName: firstNameOf(holder),
+    ...(heroReadable ? { amount: hero.amount, currency: heroCurrency } : {}),
+    transactionId: txId,
+    reference: tx?.reference || "",
+    ...(operation === "TRANSFER" ? { recipientName: beneficiary } : { methodLabel: label }),
+    /**
+     * Posé SEULEMENT quand c'est vrai : le gabarit anglais qui écrit « your
+     * funds have been returned » l'exige, et retombe sinon sur une phrase qui
+     * ne l'affirme pas.
+     */
+    ...(operation !== "DEPOSIT" &&
+    fundsReturned &&
+    ["failed", "cancelled", "refunded"].includes(stage)
+      ? { fundsReturned: true }
+      : {}),
+  };
+
+  await enqueueUserNotification({
+    tx,
+    status,
+    recipientId: String(holder._id),
+    role,
+    title: copy.title,
+    message: copy.message,
+    type: copy.type,
+    data,
+    variables,
+    scope,
+    sessOpts,
+    metaExtra: { operationType: operation || "", rail: instrument.rail || "" },
+  });
+
+  /** Journal sans libellé d'instrument ni montant : des identifiants seulement. */
+  logger?.info?.("[transactionNotificationService] notification du titulaire demandée", {
+    txId,
+    reference: tx?.reference || "",
+    status,
+    role,
+    holderId: String(holder._id),
+    operation: operation || null,
+    notificationType: resolveTransactionType({
+      status,
+      role,
+      operationType: tx?.operationType,
+      flow: tx?.flow,
+    }).type,
+    decidedBy: "principal/dispatchNotification",
+  });
 }
 
 /**
@@ -636,6 +865,50 @@ async function notifyTransactionEvent(
      * ci-dessous faisait taire aussi l'expéditeur.
      */
     const senderOnly = SENDER_ONLY_EVENTS.has(status);
+
+    /**
+     * ══════════════════════════════════════════════════════════════════════
+     * ⚠️ CORRECTIF DU 2026-12-12 — DÉPÔT ET RETRAIT N'ÉTAIENT JAMAIS NOTIFIÉS
+     * ══════════════════════════════════════════════════════════════════════
+     *
+     * L'arrêt « sender or receiver missing » plus bas visait un transfert
+     * interne dont un compte a disparu. Il frappait en réalité TOUTE opération
+     * externe : un retrait ou un transfert vers un mobile money ou une carte n'a
+     * pas de destinataire PayNoval, un dépôt n'a pas d'expéditeur. Initiation,
+     * traitement, annulation, règlement réussi ou échoué : aucune notification,
+     * ni push, ni in-app, ni e-mail. L'utilisateur se croyait sur un compte de
+     * démonstration.
+     *
+     * Désormais : une seule partie PayNoval ⇒ c'est elle qu'on prévient
+     * (`notifyHolder`), avec le libellé de son opération. Aucune partie ⇒ rien
+     * n'est envoyé, et on le dit. Le chemin historique ci-dessous — transfert
+     * interne, `claim_locked` — est INCHANGÉ.
+     *
+     * Même clé d'idempotence (`scope: "settlement"` compris : un rappel
+     * prestataire rejoué par `settlementReplay` reste dédoublonné), même
+     * session que le mouvement d'argent, même `catch` : une notification qui
+     * échoue ne fait jamais échouer l'opération.
+     */
+    const parties = resolveNotificationParties({
+      senderId: tx?.sender,
+      receiverId: tx?.receiver,
+      senderOnly,
+    });
+
+    if (parties.mode === "holder") {
+      await notifyHolder({ tx, status, role: parties.role, sessOpts, scope });
+      return;
+    }
+
+    if (parties.mode === "none") {
+      logger?.warn?.("[transactionNotificationService] aucune partie PayNoval à notifier", {
+        txId: tx?._id?.toString?.() || null,
+        flow: tx?.flow || null,
+        status: String(status || ""),
+        consequence: "aucune notification n'est envoyée pour cette étape",
+      });
+      return;
+    }
 
     const [sender, foundReceiver] = await Promise.all([
       runtime.User.findById(tx.sender)

@@ -59,6 +59,90 @@ const STATUS_TYPES = Object.freeze({
 });
 
 /**
+ * ═══ DÉPÔT ET RETRAIT : UNE FAMILLE DE TYPES PAR OPÉRATION (2026-12-12) ═════
+ *
+ * Un dépôt ou un retrait n'a qu'UNE partie PayNoval : le titulaire. Les
+ * annoncer avec `TRANSACTION_SENT` / `TRANSACTION_RECEIVED` faisait d'un dépôt
+ * « de l'argent reçu d'un tiers » et d'un retrait « un transfert envoyé » : même
+ * préférence, mêmes canaux, même gabarit d'e-mail que pour un virement entre
+ * deux comptes. C'est la granularité de Stripe (`payout.paid`,
+ * `charge.succeeded`…), de Wise et de Revolut : un type par opération ET par
+ * issue, chacun avec son libellé, ses canaux et son reçu.
+ *
+ * Les clés de préférence restent celles déjà affichées dans l'application
+ * (« Dépôts », « Retraits », « Transactions échouées », « Transactions
+ * annulées ») : elles gouvernaient jusqu'ici des types qu'aucun producteur
+ * n'émettait.
+ *
+ * Le transfert vers un tiers (mobile money ou carte) n'est PAS ici : c'est un
+ * transfert envoyé, il garde les types du transfert (table ci-dessus), ses
+ * préférences et ses gabarits. Le transfert interne aussi.
+ *
+ * Un statut absent de la famille retombe sur la table générique : il est alors
+ * signalé comme aujourd'hui, jamais perdu.
+ */
+const OPERATION_STATUS_TYPES = Object.freeze({
+  DEPOSIT: Object.freeze({
+    initiated: 'DEPOSIT_PENDING',
+    pending: 'DEPOSIT_PENDING',
+    processing: 'DEPOSIT_PENDING',
+    confirmed: 'DEPOSIT_SUCCEEDED',
+    completed: 'DEPOSIT_SUCCEEDED',
+    failed: 'DEPOSIT_FAILED',
+    rejected: 'DEPOSIT_FAILED',
+    cancelled: 'DEPOSIT_CANCELLED',
+    canceled: 'DEPOSIT_CANCELLED',
+    expired: 'DEPOSIT_CANCELLED',
+  }),
+  WITHDRAWAL: Object.freeze({
+    initiated: 'WITHDRAWAL_PENDING',
+    pending: 'WITHDRAWAL_PENDING',
+    processing: 'WITHDRAWAL_PENDING',
+    confirmed: 'WITHDRAWAL_SUCCEEDED',
+    completed: 'WITHDRAWAL_SUCCEEDED',
+    failed: 'WITHDRAWAL_FAILED',
+    rejected: 'WITHDRAWAL_FAILED',
+    // Annulé ou remboursé : dans les deux cas, l'argent revient sur le solde.
+    cancelled: 'WITHDRAWAL_CANCELLED',
+    canceled: 'WITHDRAWAL_CANCELLED',
+    expired: 'WITHDRAWAL_CANCELLED',
+    refunded: 'WITHDRAWAL_CANCELLED',
+    reversed: 'WITHDRAWAL_CANCELLED',
+  }),
+});
+
+/** Encaissements entrants : un dépôt, même sans `operationType` (historique). */
+const INBOUND_FLOWS = Object.freeze([
+  'MOBILEMONEY_COLLECTION_TO_PAYNOVAL',
+  'CARD_TOPUP_TO_PAYNOVAL',
+]);
+
+/**
+ * Famille d'une opération : `DEPOSIT`, `WITHDRAWAL`, ou `null` (transfert,
+ * interne ou externe — il garde les types du transfert).
+ *
+ * `operationType` est DÉCLARÉ à l'initiation et immuable (Tx-Core,
+ * `Transaction.operationType`). Sans lui (transactions antérieures au
+ * 2026-10-17), un encaissement entrant reste un dépôt ; un envoi sortant, lui,
+ * peut être un retrait OU un transfert et rien ne permet de trancher : il garde
+ * les types du transfert, comme avant.
+ *
+ * @param {object} params
+ * @param {string} [params.operationType] `DEPOSIT` | `WITHDRAW` | `TRANSFER`
+ * @param {string} [params.flow]          `Transaction.flow`
+ * @returns {'DEPOSIT'|'WITHDRAWAL'|null}
+ */
+function operationFamilyOf({ operationType, flow } = {}) {
+  const declared = String(operationType || '').trim().toUpperCase();
+
+  if (declared === 'DEPOSIT') return 'DEPOSIT';
+  if (declared === 'WITHDRAW') return 'WITHDRAWAL';
+  if (declared) return null;
+
+  return INBOUND_FLOWS.includes(String(flow || '').trim().toUpperCase()) ? 'DEPOSIT' : null;
+}
+
+/**
  * Anciens noms de type portés par les événements déjà sur le bus
  * (`transaction_confirmed`, `transaction_initiated`…).
  *
@@ -96,14 +180,22 @@ function normalizeStatus(status) {
  * @param {object} params
  * @param {string} params.status  statut Tx-Core (`confirmed`, `cancelled`…)
  * @param {string} [params.role]  `sender` | `receiver`
+ * @param {string} [params.operationType] `Transaction.operationType` — un
+ *        dépôt ou un retrait a sa propre famille de types (voir plus haut)
+ * @param {string} [params.flow]  `Transaction.flow`
  * @returns {{type: string, matched: boolean}}
  *          `matched: false` ⇒ statut absent de la table. L'appelant DOIT le
  *          journaliser avec le statut reçu : c'est le seul signal qu'un nouveau
  *          statut a été introduit sans être déclaré ici.
  */
-function resolveTransactionType({ status, role } = {}) {
+function resolveTransactionType({ status, role, operationType, flow } = {}) {
   const key = normalizeStatus(status);
   const side = normalizeRole(role);
+
+  const family = operationFamilyOf({ operationType, flow });
+  const ofFamily = family ? OPERATION_STATUS_TYPES[family][key] : null;
+
+  if (ofFamily) return { type: ofFamily, matched: true };
 
   const entry = STATUS_TYPES[key];
 
@@ -147,12 +239,15 @@ function resolveLegacyTransactionType({ legacyType, role } = {}) {
 const KNOWN_STATUSES = Object.freeze(Object.keys(STATUS_TYPES));
 
 module.exports = {
+  INBOUND_FLOWS,
   KNOWN_STATUSES,
   LEGACY_PREFIX,
+  OPERATION_STATUS_TYPES,
   ROLES,
   STATUS_TYPES,
   normalizeRole,
   normalizeStatus,
+  operationFamilyOf,
   resolveLegacyTransactionType,
   resolveTransactionType,
 };
