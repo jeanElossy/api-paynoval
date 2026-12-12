@@ -23,6 +23,7 @@ const { Transaction } = runtime.lazyModels(["Transaction"]);
 const { notifyTransactionEvent } = require("../transactionNotificationService");
 const { publishDomainEvent } = require("../../events/publisher");
 const { sanitize, toFloat, round2 } = require("../shared/helpers");
+const { auditLogLost } = require("../shared/auditLogLost");
 
 const INTERNAL_FLOW = "PAYNOVAL_INTERNAL_TRANSFER";
 
@@ -412,7 +413,7 @@ async function cancelController(req, res, next) {
       flagReason: "",
       transactionId: preview._id,
       ip: req.ip,
-    }).catch(() => {});
+    }).catch(auditLogLost({ scope: "cancelTransaction", tx: preview }));
 
     const previewCheck = assertCancellable({ req, tx: preview });
 

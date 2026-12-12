@@ -364,10 +364,15 @@ function buildNotificationData(tx, status, amount, currency, sender, receiver, o
     displayAmount: formatAmount(amount, normalizedCurrency),
     senderId: sender?._id?.toString?.() || "",
     receiverId: receiver?._id?.toString?.() || "",
-    senderEmail: sender?.email || "",
-    receiverEmail: receiver?.email || "",
-    senderName: sender?.fullName || sender?.email || "",
-    receiverName: receiver?.fullName || receiver?.email || "",
+    /**
+     * AUCUNE ADRESSE E-MAIL (2026-12-12, règle B.4). `senderEmail` /
+     * `receiverEmail` partaient sur le bus, dans les données de la push, et le
+     * nom retombait sur l'adresse : l'e-mail du DESTINATAIRE s'affichait à
+     * l'expéditeur. Le backend retrouve l'adresse de chacun par son identifiant
+     * pour l'envoi ; ici, nom seulement (vide s'il manque).
+     */
+    senderName: sender?.fullName || "",
+    receiverName: receiver?.fullName || "",
     dateIso: buildTxDateIso(tx),
     flow: tx?.flow || tx?.txType || "PAYNOVAL_INTERNAL_TRANSFER",
 
@@ -912,14 +917,14 @@ async function notifyTransactionEvent(
 
     const [sender, foundReceiver] = await Promise.all([
       runtime.User.findById(tx.sender)
-        .select("_id email fullName preferences countryCode country")
+        .select("_id fullName preferences countryCode country")
         .lean()
         .session(sessOpts.session || null),
 
       senderOnly || !tx.receiver
         ? null
         : runtime.User.findById(tx.receiver)
-            .select("_id email fullName preferences countryCode country")
+            .select("_id fullName preferences countryCode country")
             .lean()
             .session(sessOpts.session || null),
     ]);
@@ -941,8 +946,8 @@ async function notifyTransactionEvent(
     const receiverAmount = buildReceiverAmount(tx);
 
     const messages = buildMessages(status, {
-      senderName: sender.fullName || sender.email || "Expéditeur",
-      receiverName: receiver.fullName || receiver.email || "Destinataire",
+      senderName: sender.fullName || "Expéditeur",
+      receiverName: receiver.fullName || "Destinataire",
       senderAmount,
       receiverAmount,
       senderCurrency,
