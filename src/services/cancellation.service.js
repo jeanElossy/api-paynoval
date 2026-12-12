@@ -31,6 +31,7 @@ const {
 
 /** Le taux réellement appliqué se déduit des montants — il ne s'invente pas. */
 const { tauxEffectif } = require("../utils/money");
+const { auditLogLost } = require("./transactions/shared/auditLogLost");
 
 const INTERNAL_FLOW = "PAYNOVAL_INTERNAL_TRANSFER";
 
@@ -876,7 +877,7 @@ async function processAdminCancelRefund({
       flagReason: "",
       transactionId: tx._id,
       ip,
-    }).catch(() => {});
+    }).catch(auditLogLost({ scope: "cancellation", tx }));
 
     await notifyTransactionEvent(tx, "cancelled", session, sourceCurrency);
 

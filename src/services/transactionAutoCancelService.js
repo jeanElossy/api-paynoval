@@ -24,6 +24,7 @@ const {
   getAutoCancelAfterDays,
   getAutoCancelReason,
 } = require("./transactions/shared/autoCancelPolicy");
+const { auditLogLost } = require("./transactions/shared/auditLogLost");
 
 const notificationService = (() => {
   try {
@@ -599,7 +600,9 @@ async function cancelLockedTransaction(lockedTx, workerId) {
     await restorePromotion(promotionToRestore);
 
     if (result?.auditEntry && typeof runtime.logTransaction === "function") {
-      runtime.logTransaction(result.auditEntry).catch(() => {});
+      runtime.logTransaction(result.auditEntry).catch(
+        auditLogLost({ scope: "autoCancel", transactionId: result.auditEntry?.transactionId, reference: result.auditEntry?.details?.reference })
+      );
     }
 
     /**
