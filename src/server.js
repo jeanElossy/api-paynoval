@@ -1572,6 +1572,10 @@ async function bootstrap() {
         if (line.includes("⚠️")) logger.warn(line);
         else logger.info(line);
       }
+      // Tickets de vérification (2026-12-13) : actifs, ou leur absence et sa conséquence.
+      const ticketLine = require("./services/payoutRecipients/verificationTicket").describeTicketReadiness();
+      if (ticketLine.includes("⚠️")) logger.warn(ticketLine);
+      else logger.info(ticketLine);
     } catch (err) {
       logger.error(`❌ Annonce de la vérification du nom du titulaire impossible : ${err?.message || err}`);
     }
