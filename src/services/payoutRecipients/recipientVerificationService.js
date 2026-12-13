@@ -33,9 +33,12 @@ function defaultLookup(args) {
  * @param {object}   p.body     `{ rail, provider, phone }`
  * @param {Function} [p.lookup] injection (tests)
  * @param {object}   [p.logger] injection (tests)
+ * @param {string}   [p.context] origine de la consultation, journalisée
+ *                   (`"initiate"` : contrôle de l'initiation d'un transfert,
+ *                   `recipientAccountGate.js`) ; absente pour la route
  * @returns {Promise<{ verified: true, holderNameMasked: string } | { verified: false, reason: string }>}
  */
-async function verifyPayoutRecipient({ user, body, lookup = defaultLookup, logger = null }) {
+async function verifyPayoutRecipient({ user, body, lookup = defaultLookup, logger = null, context = null }) {
   const log = logger || require("../../utils/logger");
   const userId = String(user?._id || user?.id || "");
 
@@ -57,7 +60,11 @@ async function verifyPayoutRecipient({ user, body, lookup = defaultLookup, logge
 
   const response = rules.toVerifyResponse(result);
 
-  log.info("[recipient-verify] consultation", { userId, outcome: rules.outcomeCode(response) });
+  log.info("[recipient-verify] consultation", {
+    userId,
+    outcome: rules.outcomeCode(response),
+    ...(context ? { context: String(context) } : {}),
+  });
 
   return response;
 }

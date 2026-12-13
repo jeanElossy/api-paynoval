@@ -71,6 +71,7 @@ const { submitExternalExecution } = require("./submitExternalExecution");
 const claimService = require("../../transferClaims/claimService");
 const { claimLinkBase } = require("../../transferClaims/claimSms");
 const { assertWithdrawalToOwnPhone } = require("../withdrawOwnership");
+const { assertRecipientAccountExists } = require("../../payoutRecipients/recipientAccountGate");
 const { normalizeE164 } = require("../../transferClaims/claimRules");
 const { toE164 } = require("../../../utils/phone");
 const { resolvePersistedIdempotencyKey } = require("../../../utils/idempotencyKeys");
@@ -747,6 +748,17 @@ async function initiateOutboundExternal(req, res, next) {
           code: "CLAIM_LINK_UNCONFIGURED",
         });
       }
+
+      // « Aucun compte pour ce numéro » (réponse formelle de l'opérateur) :
+      // 422 RECIPIENT_ACCOUNT_NOT_FOUND, rien n'est réservé. Nom non
+      // vérifiable, panne ou erreur : l'envoi continue par le lien (2026-12-13).
+      await assertRecipientAccountExists({
+        operationType: operationType,
+        isMobileMoneyPayout: flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT,
+        senderUser,
+        provider,
+        phoneE164: claimPhoneE164,
+      });
     }
     let claimToken = null;
 
