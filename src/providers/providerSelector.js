@@ -176,8 +176,31 @@ function resolveRealAdapter({ rail, provider }) {
   return adapter;
 }
 
+/**
+ * ═══ NOM DU TITULAIRE D'UN NUMÉRO (2026-12-12) ════════════════════════════
+ *
+ * Même aiguillage que les ordres, et pour la même raison : `mode` est
+ * OBLIGATOIRE, et c'est lui seul qui choisit l'opérateur réel ou son homologue
+ * de simulation. Un compte live n'obtient jamais un nom fictif ; un compte de
+ * simulation n'interroge jamais un vrai opérateur.
+ *
+ * Un adaptateur sans cette capacité ne « vérifie » rien : `{ supported: false }`
+ * — c'est la définition de la capacité absente, pas un repli. Tous les
+ * adaptateurs actuels l'exposent (verrouillé par `test/sandboxMode.test.js` et
+ * `test/payoutRecipientVerify.test.js`).
+ */
+async function lookupAccountName({ rail, provider, mode, phoneE164, userId = null, appEnv = APP_ENV }) {
+  const resolvedMode = requireMode(mode, `nom du titulaire ${norm(rail)}/${norm(provider)}`);
+  const adapter = getProviderAdapter({ rail, provider, mode: resolvedMode, appEnv });
+
+  if (typeof adapter?.lookupAccountName !== "function") return { supported: false };
+
+  return adapter.lookupAccountName({ phoneE164, userId, mode: resolvedMode });
+}
+
 module.exports = {
   getProviderAdapter,
+  lookupAccountName,
   getMobileMoneyAdapter,
   // Pas de `getBankAdapter` : le rail bancaire a été retiré le 2026-08-26 (§1).
   getCardAdapter,

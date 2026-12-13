@@ -21,6 +21,8 @@
  * l'amène), jamais par une condition ajoutée au moteur.
  */
 
+const crypto = require("crypto");
+
 const SANDBOX_OUTCOMES = Object.freeze({
   SUCCESS: "success",
   FAILURE: "failure",
@@ -196,6 +198,63 @@ function planProviderOutcome({ scenario, kind, rail }) {
   };
 }
 
+/**
+ * ============================================================================
+ * NOM DU TITULAIRE EN SIMULATION (2026-12-12)
+ * ============================================================================
+ *
+ * L'opérateur fictif répond à « à qui appartient ce numéro ? » selon le
+ * scénario du compte, LU sans être consommé (un scénario « prochaine
+ * opération » reste destiné au versement qui suivra) :
+ *
+ *   invalid_destination  → « introuvable »     (le versement échouerait aussi
+ *                                                en INVALID_DESTINATION)
+ *   timeout              → « service indisponible »
+ *   toute autre issue    → un nom FICTIF, déterministe
+ *
+ * Valeurs rendues : celles de `LOOKUP_OUTCOMES`
+ * (`services/payoutRecipients/recipientNameRules.js`).
+ */
+const NAME_LOOKUP_OUTCOME_BY_SCENARIO = Object.freeze({
+  [SANDBOX_OUTCOMES.INVALID_DESTINATION]: "NOT_FOUND",
+  [SANDBOX_OUTCOMES.TIMEOUT]: "UNAVAILABLE",
+});
+
+function planNameLookupOutcome({ scenario } = {}) {
+  const { outcome } = normalizeScenario(scenario || DEFAULT_SCENARIO);
+  return NAME_LOOKUP_OUTCOME_BY_SCENARIO[outcome] || "FOUND";
+}
+
+/**
+ * Noms fictifs. Un prénom accentué et un nom composé y figurent exprès : la
+ * démonstration exerce le masquage sur les cas réels (« AÏCHA N. »).
+ */
+const SANDBOX_FIRST_NAMES = Object.freeze([
+  "Awa", "Koffi", "Aminata", "Yao", "Fatou", "Kouadio", "Mariam", "Seydou",
+  "Adjoua", "Ibrahim", "Aïcha", "Jean-Marc", "Akissi", "Moussa", "Élodie", "Drissa",
+]);
+
+const SANDBOX_LAST_NAMES = Object.freeze([
+  "Koné", "Kouassi", "Traoré", "N'Guessan", "Diallo", "Ouattara", "Bamba", "Coulibaly",
+  "Yapi", "Kouamé", "Touré", "Gnahoré",
+]);
+
+/**
+ * Nom fictif DÉTERMINISTE d'un numéro : le même numéro donne toujours le même
+ * nom (la démonstration se rejoue à l'identique), deux numéros voisins en
+ * donnent en général deux différents. Dérivé d'une empreinte, sans aucune
+ * base : ce nom n'appartient à personne.
+ */
+function sandboxHolderName(phoneE164) {
+  const digits = String(phoneE164 || "").replace(/\D/g, "");
+  const hash = crypto.createHash("sha256").update(`paynoval/sandbox-holder/${digits}`).digest();
+
+  return {
+    firstName: SANDBOX_FIRST_NAMES[hash[0] % SANDBOX_FIRST_NAMES.length],
+    lastName: SANDBOX_LAST_NAMES[hash[1] % SANDBOX_LAST_NAMES.length],
+  };
+}
+
 /** Issue d'un 3DS refusé : échec immédiat, quel que soit le scénario. */
 function planThreeDSDecline() {
   return {
@@ -219,4 +278,9 @@ module.exports = {
   normalizeScenario,
   planProviderOutcome,
   planThreeDSDecline,
+  NAME_LOOKUP_OUTCOME_BY_SCENARIO,
+  SANDBOX_FIRST_NAMES,
+  SANDBOX_LAST_NAMES,
+  planNameLookupOutcome,
+  sandboxHolderName,
 };

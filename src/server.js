@@ -1558,6 +1558,24 @@ async function bootstrap() {
       logger.error(`❌ Annonce de la réclamation par lien impossible : ${err?.message || err}`);
     }
 
+    try {
+      /**
+       * Règle B.6 : la vérification du nom du titulaire (2026-12-12) est
+       * INACTIVE tant qu'aucun opérateur n'est contracté. On le dit, avec sa
+       * conséquence pour l'expéditeur — et une activation incomplète aussi.
+       */
+      const {
+        describeNameLookupReadiness,
+        formatNameLookupReadiness,
+      } = require("./providers/mobilemoney/accountNameLookup");
+      for (const line of formatNameLookupReadiness(describeNameLookupReadiness(process.env))) {
+        if (line.includes("⚠️")) logger.warn(line);
+        else logger.info(line);
+      }
+    } catch (err) {
+      logger.error(`❌ Annonce de la vérification du nom du titulaire impossible : ${err?.message || err}`);
+    }
+
     /**
      * ⚠️ CE BLOC PEUT REFUSER LE DÉMARRAGE, ET C'EST SA RAISON D'ÊTRE.
      *
@@ -1711,6 +1729,14 @@ async function bootstrap() {
      * Voir `services/transferClaims/`.
      */
     app.use("/api/v1/transfer-claims", require("./routes/transferClaimRoutes"));
+
+    /**
+     * Nom du titulaire d'un numéro, vérifié auprès de l'opérateur et montré
+     * MASQUÉ à l'expéditeur avant l'envoi (décision du 2026-12-12). JWT de
+     * l'utilisateur, plafond par compte ; aucun argent ne bouge. Voir
+     * `services/payoutRecipients/`.
+     */
+    app.use("/api/v1/payout-recipients", require("./routes/payoutRecipientsRoutes"));
 
     app.use("/api/v1/notifications", protect, notificationRoutes);
     app.use("/api/v1/pay", protect, payRoutes);
