@@ -29,8 +29,17 @@ const MESSAGES = {
 function requireTransactionSignature({ Device: injected } = {}) {
   return async function transactionSignature(req, res, next) {
     try {
-      // Service-to-service calls carry no user device.
-      if (req.auth?.assertedIdentity) return next();
+      /**
+       * Une identité seulement ASSERTÉE (jeton de service + `x-user-id`) était
+       * DISPENSÉE de signature : avec le jeton de service, on pouvait initier
+       * un paiement au nom de n'importe quel compte, sans son appareil
+       * (2026-12-13). Aucun service n'initie de paiement pour un client : un
+       * paiement exige la session du titulaire (`requireProvenUser` en amont),
+       * et ce garde refuse lui aussi, en défense en profondeur.
+       */
+      if (req.auth?.assertedIdentity === true) {
+        return next(createError(401, "Session utilisateur requise.", { code: "USER_TOKEN_REQUIRED" }));
+      }
 
       const userId = String(req.user?._id || req.user?.id || "");
       if (!userId) return next(createError(401, "Non autorisé"));
