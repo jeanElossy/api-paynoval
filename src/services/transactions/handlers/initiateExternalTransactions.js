@@ -733,7 +733,13 @@ async function initiateOutboundExternal(req, res, next) {
       const ISO_BY_KEY = { "cote d'ivoire": "CI" };
       const iso = ISO_BY_KEY[String(corridorLock.lockedTargetCountry || "").toLowerCase()] || "";
 
-      claimPhoneE164 = normalizeE164(rawPhone) || toE164(rawPhone, iso).e164 || null;
+      // Mobile money : la table des pays (bornes de longueur, 10 chiffres en
+      // Côte d'Ivoire) fait foi, au format local comme international. Le
+      // contrôle générique (8 à 15 chiffres) ne vaut que pour la carte, dont
+      // le destinataire peut être de n'importe quel pays (2026-12-13).
+      claimPhoneE164 = isCardPayout
+        ? normalizeE164(rawPhone) || toE164(rawPhone, iso).e164 || null
+        : toE164(rawPhone, iso).e164 || null;
 
       if (!claimPhoneE164) {
         throw createError(

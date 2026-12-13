@@ -36,7 +36,7 @@ const VECTORS = [
   { name: "group money.transfer does not cover deposits", states: [state("feature", "money.transfer", "MAINTENANCE")], ctx: { features: ["money.deposit"] }, phase: "initiate", expect: { allowed: true } },
   { name: "provider MAINTENANCE → PROVIDER_UNAVAILABLE", states: [state("provider", "orange", "MAINTENANCE")], ctx: { features: ["money.deposit"], providers: ["orange"] }, phase: "initiate", expect: { allowed: false, code: "PROVIDER_UNAVAILABLE" } },
   { name: "provider MAINTENANCE spares another operator", states: [state("provider", "orange", "MAINTENANCE")], ctx: { features: ["money.deposit"], providers: ["wave"] }, phase: "initiate", expect: { allowed: true } },
-  { name: "country MAINTENANCE → FEATURE_UNAVAILABLE", states: [state("country", "ML", "MAINTENANCE")], ctx: { features: ["money.transfer.mobilemoney"], countries: ["ML"] }, phase: "initiate", expect: { allowed: false, code: "FEATURE_UNAVAILABLE" } },
+  { name: "country MAINTENANCE → FEATURE_UNAVAILABLE", states: [state("country", "CI", "MAINTENANCE")], ctx: { features: ["money.transfer.mobilemoney"], countries: ["CI"] }, phase: "initiate", expect: { allowed: false, code: "FEATURE_UNAVAILABLE" } },
   { name: "currency READ_ONLY → READ_ONLY_MODE", states: [state("currency", "XOF", "READ_ONLY")], ctx: { features: ["money.deposit"], currencies: ["XOF"] }, phase: "initiate", expect: { allowed: false, code: "READ_ONLY_MODE" } },
 
   // MAINTENANCE, broad

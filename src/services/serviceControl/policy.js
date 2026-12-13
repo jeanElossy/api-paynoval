@@ -101,8 +101,12 @@ const FEATURE_GROUPS = Object.freeze(
 
 const PROVIDERS = Object.freeze(["wave", "orange", "mtn", "moov", "card"]);
 
-/** V1 account countries + mobile money destinations (Tx-Core COUNTRY_RULES). */
-const COUNTRIES = Object.freeze(["CA", "US", "CI", "FR", "GB", "BE", "DE", "ES", "ML", "BF"]);
+/**
+ * V1 account countries + mobile money destinations (Tx-Core COUNTRY_RULES):
+ * Canada and Côte d'Ivoire (decisions of 2026-11-10 and 2026-12-13). It used to
+ * list eight countries outside V1; the back-office and the app use this list.
+ */
+const COUNTRIES = Object.freeze(["CA", "CI"]);
 
 const CURRENCIES = Object.freeze(["XOF", "EUR", "CAD", "USD", "GBP"]);
 

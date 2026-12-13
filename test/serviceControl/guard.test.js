@@ -47,9 +47,12 @@ test("initiate: an Orange withdrawal is described with its feature, operator, co
 test("country names and codes resolve through COUNTRY_RULES", () => {
   assert.equal(sc.toCountryIso("Côte d'Ivoire"), "CI");
   assert.equal(sc.toCountryIso("canada"), "CA");
-  // Un code ISO passe tel quel (normaliseur générique, partagé avec le backend) ;
-  // un NOM passe par COUNTRY_RULES — « royaume uni » n'y est plus (V1 = deux pays, 2026-11-10).
-  assert.equal(sc.toCountryIso("BF"), "BF");
+  // Un code ISO du périmètre passe tel quel (normaliseur partagé avec le backend) ;
+  // hors V1 (Canada + Côte d'Ivoire, 2026-12-13), un code n'est plus lu — pas plus
+  // qu'un NOM absent de COUNTRY_RULES (« royaume uni », V1 = deux pays, 2026-11-10).
+  assert.equal(sc.toCountryIso("CI"), "CI");
+  assert.equal(sc.toCountryIso("BF"), null);
+  assert.equal(sc.toCountryIso("FR"), null);
   assert.equal(sc.toCountryIso("royaume uni"), null);
   assert.equal(sc.toCountryIso("Atlantis"), null);
 });
