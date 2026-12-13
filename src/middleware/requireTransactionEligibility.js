@@ -172,6 +172,14 @@ function buildResponseError(err) {
   };
 }
 
+/**
+ * Indicateurs de diagnostic SEULEMENT (2026-12-13, règle B.4) : ce journal,
+ * écrit à chaque contrôle d'éligibilité (initiation, confirmation, et depuis
+ * le 2026-12-13 consultation du nom d'un titulaire), portait l'adresse e-mail,
+ * le nom complet (non masqué par `logRedaction`) et les objets bruts de
+ * vérification de l'e-mail et du téléphone. Drapeaux, statuts et dates ;
+ * l'identifiant interne suffit pour retrouver le compte.
+ */
 function buildDebugUserSnapshot(user = null) {
   if (!user) return null;
 
@@ -179,8 +187,6 @@ function buildDebugUserSnapshot(user = null) {
 
   return {
     id: cleanString(user._id || user.id),
-    email: cleanEmail(user.email),
-    fullName: cleanString(user.fullName),
 
     userType: cleanString(user.userType),
     role: cleanString(user.role),
@@ -197,7 +203,6 @@ function buildDebugUserSnapshot(user = null) {
     emailVerified: user.emailVerified,
     isEmailVerified: user.isEmailVerified,
     emailVerifiedAt: user.emailVerifiedAt || null,
-    emailVerification: user.emailVerification || null,
     emailVerificationNested:
       user.verifications?.email?.verified ??
       user.verifications?.email?.status ??
@@ -206,7 +211,6 @@ function buildDebugUserSnapshot(user = null) {
     phoneVerified: user.phoneVerified,
     isPhoneVerified: user.isPhoneVerified,
     phoneVerifiedAt: user.phoneVerifiedAt || null,
-    phoneVerification: user.phoneVerification || null,
     phoneVerificationNested:
       user.verifications?.phone?.verified ??
       user.verifications?.phone?.status ??
