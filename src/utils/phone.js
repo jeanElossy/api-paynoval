@@ -43,7 +43,10 @@
  * ce numéro », pas « on opère dans ce pays ».
  */
 const COUNTRY_DIAL = Object.freeze({
-  CI: { dial: "225", localMin: 8, localMax: 10 },
+  // Côte d'Ivoire : dix chiffres depuis 2021 (« 07 07 07 07 07 »), comme le
+  // backend (`utils/phoneNumber.js`) et l'app (2026-12-13). Un ancien numéro à
+  // 8 ou 9 chiffres donnait un E.164 qui ne joint plus personne.
+  CI: { dial: "225", localMin: 10, localMax: 10 },
   BF: { dial: "226", localMin: 8, localMax: 8 },
   ML: { dial: "223", localMin: 8, localMax: 8 },
   CM: { dial: "237", localMin: 8, localMax: 9 },
@@ -76,11 +79,24 @@ function toE164(phone, country) {
   const brut = String(phone || "").trim().replace(/\s+/g, "");
   if (!brut) return { e164: "", digits: "" };
 
-  /* Déjà international : on ne consulte aucune table, on valide la longueur. */
+  /**
+   * Déjà international : longueur E.164, PUIS bornes du pays quand son
+   * indicatif est dans la table (2026-12-13). Seule la longueur totale était
+   * vérifiée : « +225 » suivi de 8 chiffres passait, alors que le même numéro
+   * saisi sans indicatif était refusé. Un indicatif hors table (+1, +33…) garde
+   * le seul contrôle de longueur.
+   */
   if (brut.startsWith("+")) {
     const digits = digitsOnly(brut);
     if (digits.length < E164_MIN || digits.length > E164_MAX) {
       return { e164: "", digits: "" };
+    }
+    const known = Object.values(COUNTRY_DIAL).find((c) => digits.startsWith(c.dial));
+    if (known) {
+      const localLength = digits.length - known.dial.length;
+      if (localLength < known.localMin || localLength > known.localMax) {
+        return { e164: "", digits: "" };
+      }
     }
     return { e164: `+${digits}`, digits };
   }

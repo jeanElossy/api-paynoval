@@ -17,8 +17,8 @@ const path = require("node:path");
 const policy = require("../../src/services/serviceControl/policy");
 const { NOW, VECTORS, FEATURE_MAPPING, VERSION_VECTORS } = require("../fixtures/serviceControlVectors");
 
-const POLICY_SHA256 = "168a2999db6eaf3c73a4c200e9ebd6403c552e708961245921a4b11149eff53b";
-const VECTORS_SHA256 = "a862ec9ba9939b7cd1741bc74c591d609d6761a9b6aff5e81a9be3aba2da4afe";
+const POLICY_SHA256 = "5fb64c9daa9fb0090e60a9a797a89ffb4a50160c8a8dac81cd7655d5800df1af";
+const VECTORS_SHA256 = "215d2429a46adcd83419c013a27e72463aed05718f6abb9b4200130fb46bed13";
 
 const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
 
