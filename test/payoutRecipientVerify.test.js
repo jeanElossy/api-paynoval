@@ -714,9 +714,13 @@ test("magasin : préfixe hors convention « rl:<nom>: » refusé", () => {
   }
 });
 
-test("câblage : JWT, identité prouvée, plafond PUIS contrôleur ; route montée ; préfixe Redis dédié", () => {
+test("câblage : JWT, identité prouvée, compte vérifié, plafond PUIS contrôleur ; route montée ; préfixe Redis dédié", () => {
   const routes = stripComments(read("routes/payoutRecipientsRoutes.js"));
-  assert.match(routes, /router\.post\("\/verify", protect, requireProvenUser, verifyLimiter, controller\.verify\)/);
+  // Compte vérifié exigé depuis le 2026-12-13 (`test/recipientNameCheckRules.test.js`).
+  assert.match(
+    routes,
+    /router\.post\("\/verify", protect, requireProvenUser, requireVerifiedAccount, verifyLimiter, controller\.verify\)/
+  );
   assert.match(routes, /prefix: "rl:tx-core-recipient-verify:"/);
 
   const server = stripComments(read("server.js"));

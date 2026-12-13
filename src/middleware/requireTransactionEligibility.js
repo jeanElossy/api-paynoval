@@ -31,6 +31,17 @@ const { ACCOUNT_MODES, resolveUserMode } = require("../utils/accountMode");
  * Important :
  * - à utiliser sur /initiate et /confirm
  * - ne pas utiliser sur /cancel, refund, auto-cancel, webhooks
+ *
+ * Variante sans écriture (2026-12-13) : `requireVerifiedAccount`
+ * - MÊME règle (`assertUserCanTransact`), MÊMES codes et MÊME corps de refus
+ *   (428 EMAIL_NOT_VERIFIED / PHONE_NOT_VERIFIED / KYC_REQUIRED, 403
+ *   ACCOUNT_BLOCKED / ACCOUNT_PENDING / SYSTEM_ACCOUNT_NOT_ALLOWED) : l'app
+ *   les traite comme pour un envoi ;
+ * - `req.body` reste INTACT (aucune métadonnée d'éligibilité recopiée) ;
+ * - l'identité n'est JAMAIS lue dans le corps (`userId`, `senderEmail`…) :
+ *   seulement celle que `protect` a posée.
+ * Utilisée par la consultation du nom du titulaire d'un numéro
+ * (`routes/payoutRecipientsRoutes.js`), réservée aux comptes vérifiés.
  * --------------------------------------------------------------------------
  */
 
@@ -58,7 +69,13 @@ function cleanEmail(value) {
   return cleanString(value).toLowerCase();
 }
 
-function getRequesterId(req) {
+/**
+ * `bodyIdentity` : faut-il, à défaut d'identité posée par `protect`, lire
+ * l'identifiant ou l'e-mail dans le corps ? Vrai pour `/initiate` et
+ * `/confirm` (comportement historique, inchangé) ; FAUX pour la variante
+ * `requireVerifiedAccount`, où une identité venue du corps n'a aucune valeur.
+ */
+function getRequesterId(req, { bodyIdentity = true } = {}) {
   return cleanString(
     req.user?._id ||
       req.user?.id ||
@@ -66,20 +83,20 @@ function getRequesterId(req) {
       req.auth?._id ||
       req.auth?.id ||
       req.auth?.userId ||
-      req.body?.userId ||
-      req.body?.meta?.userId ||
-      req.body?.metadata?.userId ||
+      (bodyIdentity
+        ? req.body?.userId || req.body?.meta?.userId || req.body?.metadata?.userId
+        : "") ||
       ""
   );
 }
 
-function getRequesterEmail(req) {
+function getRequesterEmail(req, { bodyIdentity = true } = {}) {
   return cleanEmail(
     req.user?.email ||
       req.auth?.email ||
-      req.body?.senderEmail ||
-      req.body?.meta?.senderEmail ||
-      req.body?.metadata?.senderEmail ||
+      (bodyIdentity
+        ? req.body?.senderEmail || req.body?.meta?.senderEmail || req.body?.metadata?.senderEmail
+        : "") ||
       ""
   );
 }
@@ -317,7 +334,7 @@ function hydrateReqUserFromFreshProfile(req, user, snapshot) {
   }
 }
 
-async function findFreshUser(req) {
+async function findFreshUser(req, { bodyIdentity = true } = {}) {
   const User = runtime.User;
 
   if (!User) {
@@ -327,8 +344,8 @@ async function findFreshUser(req) {
     );
   }
 
-  const requesterId = getRequesterId(req);
-  const requesterEmail = getRequesterEmail(req);
+  const requesterId = getRequesterId(req, { bodyIdentity });
+  const requesterEmail = getRequesterEmail(req, { bodyIdentity });
   const select = getUserSelectString();
 
   if (!requesterId && !requesterEmail) {
@@ -381,11 +398,28 @@ async function findFreshUser(req) {
   return user;
 }
 
-module.exports = async function requireTransactionEligibility(req, res, next) {
+/**
+ * Fabrique du garde d'éligibilité (2026-12-13).
+ *
+ * Une seule implémentation de la règle, deux usages :
+ *   - `annotateBody: true` (défaut) — `/initiate`, `/confirm` : l'instantané
+ *     d'éligibilité est recopié dans `req.body.metadata` / `req.body.meta`
+ *     pour être figé sur la transaction ;
+ *   - `annotateBody: false` — route qui n'écrit rien : corps INTACT.
+ *
+ * `bodyIdentity` : voir `getRequesterId`.
+ */
+function createTransactionEligibilityGuard({ annotateBody = true, bodyIdentity = true } = {}) {
+  return async function requireTransactionEligibility(req, res, next) {
+    return runEligibilityGuard(req, res, next, { annotateBody, bodyIdentity });
+  };
+}
+
+async function runEligibilityGuard(req, res, next, { annotateBody, bodyIdentity }) {
   const logger = getLogger();
 
   try {
-    const user = await findFreshUser(req);
+    const user = await findFreshUser(req, { bodyIdentity });
     const snapshot = buildEligibilitySnapshot(user);
 
     try {
@@ -426,17 +460,19 @@ module.exports = async function requireTransactionEligibility(req, res, next) {
       sandboxReason: sandbox.sandboxReason,
     };
 
-    const body = ensurePlainObject(req.body);
+    if (annotateBody) {
+      const body = ensurePlainObject(req.body);
 
-    body.metadata = mergeEligibilityMetadata(body.metadata, {
-      requester: req.transactionEligibility.user,
-    });
+      body.metadata = mergeEligibilityMetadata(body.metadata, {
+        requester: req.transactionEligibility.user,
+      });
 
-    body.meta = mergeEligibilityMetadata(body.meta, {
-      requester: req.transactionEligibility.user,
-    });
+      body.meta = mergeEligibilityMetadata(body.meta, {
+        requester: req.transactionEligibility.user,
+      });
 
-    req.body = body;
+      req.body = body;
+    }
 
     try {
       logger.info?.("[TX ELIGIBILITY] req.user hydrated", {
@@ -459,7 +495,7 @@ module.exports = async function requireTransactionEligibility(req, res, next) {
         status: err.status || err.statusCode || 403,
         message: err.message,
         details: Array.isArray(err.details) ? err.details : [],
-        userId: getRequesterId(req) || null,
+        userId: getRequesterId(req, { bodyIdentity }) || null,
         path: req.originalUrl || req.url,
         method: req.method,
       });
@@ -469,4 +505,21 @@ module.exports = async function requireTransactionEligibility(req, res, next) {
 
     return res.status(status).json(body);
   }
-};
+}
+
+/** Garde historique de `/initiate` et `/confirm` : comportement inchangé. */
+const requireTransactionEligibility = createTransactionEligibilityGuard();
+
+/**
+ * Comptes VÉRIFIÉS seulement, sans rien écrire (2026-12-13) : KYC validé,
+ * e-mail et téléphone confirmés, compte non bloqué — la règle d'envoi, sur
+ * une route de consultation. Identité de `protect` seulement, corps intact.
+ */
+const requireVerifiedAccount = createTransactionEligibilityGuard({
+  annotateBody: false,
+  bodyIdentity: false,
+});
+
+module.exports = requireTransactionEligibility;
+module.exports.createTransactionEligibilityGuard = createTransactionEligibilityGuard;
+module.exports.requireVerifiedAccount = requireVerifiedAccount;
