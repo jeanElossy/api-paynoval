@@ -30,6 +30,8 @@ const { ACCOUNT_MODES, resolveUserMode } = require("../utils/accountMode");
  *
  * Important :
  * - à utiliser sur /initiate et /confirm
+ * - identité : celle que `protect` a posée, JAMAIS lue dans le corps
+ *   (`userId`, `senderEmail`…), et rôle jamais rehaussé (2026-12-13)
  * - ne pas utiliser sur /cancel, refund, auto-cancel, webhooks
  *
  * Variante sans écriture (2026-12-13) : `requireVerifiedAccount`
@@ -37,9 +39,7 @@ const { ACCOUNT_MODES, resolveUserMode } = require("../utils/accountMode");
  *   (428 EMAIL_NOT_VERIFIED / PHONE_NOT_VERIFIED / KYC_REQUIRED, 403
  *   ACCOUNT_BLOCKED / ACCOUNT_PENDING / SYSTEM_ACCOUNT_NOT_ALLOWED) : l'app
  *   les traite comme pour un envoi ;
- * - `req.body` reste INTACT (aucune métadonnée d'éligibilité recopiée) ;
- * - l'identité n'est JAMAIS lue dans le corps (`userId`, `senderEmail`…) :
- *   seulement celle que `protect` a posée.
+ * - `req.body` reste INTACT (aucune métadonnée d'éligibilité recopiée).
  * Utilisée par la consultation du nom du titulaire d'un numéro
  * (`routes/payoutRecipientsRoutes.js`), réservée aux comptes vérifiés.
  * --------------------------------------------------------------------------
@@ -65,40 +65,20 @@ function cleanString(value) {
   return String(value ?? "").trim();
 }
 
-function cleanEmail(value) {
-  return cleanString(value).toLowerCase();
-}
-
 /**
- * `bodyIdentity` : faut-il, à défaut d'identité posée par `protect`, lire
- * l'identifiant ou l'e-mail dans le corps ? Vrai pour `/initiate` et
- * `/confirm` (comportement historique, inchangé) ; FAUX pour la variante
- * `requireVerifiedAccount`, où une identité venue du corps n'a aucune valeur.
+ * L'IDENTITÉ VIENT DU SEUL PRINCIPAL AUTHENTIFIÉ (2026-12-13).
+ *
+ * Constaté : à défaut d'utilisateur posé par `protect` (appel avec le seul
+ * jeton de service), ce garde lisait l'identifiant ou l'e-mail dans le CORPS
+ * (`userId`, `senderEmail`, `meta.*`), chargeait ce compte et le posait sur
+ * `req.user` — avec son rôle réel. Un porteur du jeton de service pouvait
+ * ainsi agir au nom de n'importe quel compte : le « député confus » que
+ * `protect` avait fermé, rouvert ici. Une identité ne se lit jamais dans un
+ * corps de requête (OWASP API1 / API3) : seul `req.user`, établi par
+ * `protect`, compte. Et l'e-mail ne sert plus à « retrouver » un autre compte.
  */
-function getRequesterId(req, { bodyIdentity = true } = {}) {
-  return cleanString(
-    req.user?._id ||
-      req.user?.id ||
-      req.user?.userId ||
-      req.auth?._id ||
-      req.auth?.id ||
-      req.auth?.userId ||
-      (bodyIdentity
-        ? req.body?.userId || req.body?.meta?.userId || req.body?.metadata?.userId
-        : "") ||
-      ""
-  );
-}
-
-function getRequesterEmail(req, { bodyIdentity = true } = {}) {
-  return cleanEmail(
-    req.user?.email ||
-      req.auth?.email ||
-      (bodyIdentity
-        ? req.body?.senderEmail || req.body?.meta?.senderEmail || req.body?.metadata?.senderEmail
-        : "") ||
-      ""
-  );
+function getRequesterId(req) {
+  return cleanString(req.user?._id || req.user?.id || req.user?.userId || "");
 }
 
 function ensurePlainObject(value) {
@@ -278,7 +258,13 @@ function hydrateReqUserFromFreshProfile(req, user, snapshot) {
       req.user?.currencyCode ||
       "",
 
-    role: user.role || req.user?.role || "user",
+    /**
+     * Le rôle est celui que `protect` a décidé, JAMAIS celui relu en base : une
+     * identité seulement ASSERTÉE y est ramenée à `user`, et le profil frais
+     * ne doit pas la rehausser (il rendait son rôle réel à un administrateur
+     * asserté par en-tête).
+     */
+    role: req.user?.role || "user",
     userType: user.userType || req.user?.userType,
 
     accountStatus: user.accountStatus || user.status || "active",
@@ -338,7 +324,7 @@ function hydrateReqUserFromFreshProfile(req, user, snapshot) {
   }
 }
 
-async function findFreshUser(req, { bodyIdentity = true } = {}) {
+async function findFreshUser(req) {
   const User = runtime.User;
 
   if (!User) {
@@ -348,49 +334,17 @@ async function findFreshUser(req, { bodyIdentity = true } = {}) {
     );
   }
 
-  const requesterId = getRequesterId(req, { bodyIdentity });
-  const requesterEmail = getRequesterEmail(req, { bodyIdentity });
+  const requesterId = getRequesterId(req);
   const select = getUserSelectString();
 
-  if (!requesterId && !requesterEmail) {
+  if (!requesterId) {
     const err = createError(401, "Utilisateur non authentifié.");
     err.code = "USER_NOT_AUTHENTICATED";
     err.requiresVerification = false;
     throw err;
   }
 
-  let user = null;
-
-  if (requesterId) {
-    user = await User.findById(requesterId).select(select).lean();
-  }
-
-  if (
-    user &&
-    requesterEmail &&
-    cleanEmail(user.email) &&
-    cleanEmail(user.email) !== requesterEmail
-  ) {
-    const emailUser = await User.findOne({
-      email: requesterEmail,
-      isDeleted: { $ne: true },
-    })
-      .select(select)
-      .lean();
-
-    if (emailUser) {
-      user = emailUser;
-    }
-  }
-
-  if (!user && requesterEmail) {
-    user = await User.findOne({
-      email: requesterEmail,
-      isDeleted: { $ne: true },
-    })
-      .select(select)
-      .lean();
-  }
+  const user = await User.findById(requesterId).select(select).lean();
 
   if (!user) {
     const err = createError(401, "Profil utilisateur introuvable.");
@@ -411,19 +365,18 @@ async function findFreshUser(req, { bodyIdentity = true } = {}) {
  *     pour être figé sur la transaction ;
  *   - `annotateBody: false` — route qui n'écrit rien : corps INTACT.
  *
- * `bodyIdentity` : voir `getRequesterId`.
  */
-function createTransactionEligibilityGuard({ annotateBody = true, bodyIdentity = true } = {}) {
+function createTransactionEligibilityGuard({ annotateBody = true } = {}) {
   return async function requireTransactionEligibility(req, res, next) {
-    return runEligibilityGuard(req, res, next, { annotateBody, bodyIdentity });
+    return runEligibilityGuard(req, res, next, { annotateBody });
   };
 }
 
-async function runEligibilityGuard(req, res, next, { annotateBody, bodyIdentity }) {
+async function runEligibilityGuard(req, res, next, { annotateBody }) {
   const logger = getLogger();
 
   try {
-    const user = await findFreshUser(req, { bodyIdentity });
+    const user = await findFreshUser(req);
     const snapshot = buildEligibilitySnapshot(user);
 
     try {
@@ -499,7 +452,7 @@ async function runEligibilityGuard(req, res, next, { annotateBody, bodyIdentity 
         status: err.status || err.statusCode || 403,
         message: err.message,
         details: Array.isArray(err.details) ? err.details : [],
-        userId: getRequesterId(req, { bodyIdentity }) || null,
+        userId: getRequesterId(req) || null,
         path: req.originalUrl || req.url,
         method: req.method,
       });
@@ -521,7 +474,6 @@ const requireTransactionEligibility = createTransactionEligibilityGuard();
  */
 const requireVerifiedAccount = createTransactionEligibilityGuard({
   annotateBody: false,
-  bodyIdentity: false,
 });
 
 module.exports = requireTransactionEligibility;

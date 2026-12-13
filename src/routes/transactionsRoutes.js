@@ -765,6 +765,14 @@ const {
 const { protect } = require("../middleware/authMiddleware");
 const amlMiddleware = require("../middleware/aml");
 const requireTransactionEligibility = require("../middleware/requireTransactionEligibility");
+/**
+ * Initier, confirmer, annuler : la session du TITULAIRE, jamais une identité
+ * affirmée par un service (2026-12-13). La passerelle retransmet toujours le
+ * JWT de l'utilisateur ; aucun service n'appelle ces routes pour un client
+ * (seul le miroir de transactions agit « pour » un compte, sur
+ * `/internal/transactions/import`). Refus : 401 `USER_TOKEN_REQUIRED`.
+ */
+const requireProvenUser = require("../middleware/requireProvenUser");
 const requireRole = require("../middleware/requireRole");
 const requestValidator = require("../middleware/requestValidator");
 
@@ -1287,6 +1295,7 @@ router.get(
 router.post(
   "/initiate",
   protect,
+  requireProvenUser,
   // Server-verified SCA (device-bound signature), before the idempotency record.
   requireTransactionSignature(),
   idempotency(),
@@ -1436,6 +1445,7 @@ router.post(
 router.post(
   "/confirm",
   protect,
+  requireProvenUser,
   idempotency({ required: false }),
   normalizeProviderRails,
   normalizeConfirmBody,
@@ -1505,6 +1515,7 @@ router.post(
 router.post(
   "/cancel",
   protect,
+  requireProvenUser,
   idempotency({ required: false }),
   [
     txIdValidator,
