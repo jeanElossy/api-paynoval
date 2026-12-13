@@ -238,8 +238,12 @@ function buildReceiverAmount(tx) {
  * un événement, le service de notification décide qui reçoit quoi et par où.
  */
 
-/** Événements qui ne s'adressent qu'à l'expéditeur. */
-const SENDER_ONLY_EVENTS = new Set(["claim_locked"]);
+/**
+ * Événements qui ne s'adressent qu'à l'expéditeur. `locked` (2026-12-13) :
+ * le destinataire, qui vient de se tromper, a déjà reçu le refus à l'écran ;
+ * il recevait en plus « La transaction … a changé de statut: locked ».
+ */
+const SENDER_ONLY_EVENTS = new Set(["claim_locked", "locked"]);
 
 function buildMessages(status, ctx) {
   const {
@@ -311,6 +315,23 @@ function buildMessages(status, ctx) {
         type: "transaction_claim_locked",
         title: "Lien du destinataire bloqué",
         message: `Trop d'essais incorrects sur le lien de votre transfert de ${senderPretty}. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
+      },
+      receiver: null,
+    };
+  }
+
+  /**
+   * Transfert interne bloqué après trop de réponses fausses du destinataire
+   * (2026-12-13). Partait dans le message générique (« a changé de statut:
+   * locked »), aux deux parties. L'expéditeur seul, avec ce qu'il peut faire :
+   * les fonds restent réservés, et un transfert bloqué s'annule.
+   */
+  if (status === "locked") {
+    return {
+      sender: {
+        type: "transaction_locked",
+        title: "Transfert bloqué",
+        message: `Trop de réponses incorrectes à la question de sécurité de votre transfert de ${senderPretty} vers ${receiverName} : il est temporairement bloqué. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
       },
       receiver: null,
     };
@@ -1131,4 +1152,8 @@ module.exports = {
   // Exposé pour les tests d'intégration ; la lecture des montants, elle, se
   // teste directement sur `utils/txMoneyFields.js`.
   buildNotificationData,
+
+  // Exposés pour les tests (2026-12-13) : textes et destinataires par événement.
+  buildMessages,
+  SENDER_ONLY_EVENTS,
 };

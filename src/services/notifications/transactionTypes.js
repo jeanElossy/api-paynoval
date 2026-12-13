@@ -56,6 +56,18 @@ const STATUS_TYPES = Object.freeze({
 
   refunded: { sender: 'TRANSACTION_REFUND', receiver: 'TRANSACTION_REFUND' },
   reversed: { sender: 'TRANSACTION_REFUND', receiver: 'TRANSACTION_REFUND' },
+
+  /**
+   * BLOCAGES APRÈS TROP D'ESSAIS FAUX (déclarés le 2026-12-13) — adressés à
+   * l'EXPÉDITEUR seul : `locked` (transfert interne, réponse de sécurité fausse
+   * trop de fois) et `claim_locked` (lien de réclamation d'un transfert vers un
+   * mobile money ou une carte). Ils n'étaient pas déclarés : chaque émission
+   * journalisait « statut non déclaré » et partait avec le type de repli. Type
+   * du transfert envoyé (celui du repli, inchangé) : il ouvre la TRANSACTION,
+   * où se trouve l'action utile — l'annuler, les fonds étant toujours réservés.
+   */
+  locked: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
+  claim_locked: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
 });
 
 /**
