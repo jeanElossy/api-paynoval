@@ -721,7 +721,9 @@ test("câblage : JWT, identité prouvée, compte vérifié, plafond PUIS contrô
     routes,
     /router\.post\("\/verify", protect, requireProvenUser, requireVerifiedAccount, verifyLimiter, controller\.verify\)/
   );
-  assert.match(routes, /prefix: "rl:tx-core-recipient-verify:"/);
+  // Depuis le 2026-12-13, le magasin est PARTAGÉ avec l'initiation (`recipientVerifyQuota.js`).
+  assert.match(routes, /const verifyLimiter = recipientVerifyLimiter;/);
+  assert.match(stripComments(read("services/payoutRecipients/recipientVerifyQuota.js")), /prefix: "rl:tx-core-recipient-verify:"/);
 
   const server = stripComments(read("server.js"));
   assert.match(server, /app\.use\("\/api\/v1\/payout-recipients", require\("\.\/routes\/payoutRecipientsRoutes"\)\)/);

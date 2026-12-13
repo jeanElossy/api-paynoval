@@ -22,6 +22,7 @@
 
 const { requireMode } = require("../../utils/accountMode");
 const rules = require("./recipientNameRules");
+const ticketRules = require("./verificationTicket");
 
 function defaultLookup(args) {
   return require("../../providers/providerSelector").lookupAccountName(args);
@@ -38,7 +39,23 @@ function defaultLookup(args) {
  *                   `recipientAccountGate.js`) ; absente pour la route
  * @returns {Promise<{ verified: true, holderNameMasked: string } | { verified: false, reason: string }>}
  */
-async function verifyPayoutRecipient({ user, body, lookup = defaultLookup, logger = null, context = null }) {
+/**
+ * `withTicket` (route `/verify` seulement, 2026-12-13) : la réponse porte un
+ * ticket signé, lié au compte, à l'opérateur et au numéro, que l'app joint au
+ * transfert (`recipientVerificationTicket`) : l'initiation applique ce
+ * résultat sans revérifier. Mobile money seulement (la carte n'est jamais
+ * vérifiée à l'initiation). Sans clé, aucun ticket : rien n'est inventé.
+ */
+async function verifyPayoutRecipient({
+  user,
+  body,
+  lookup = defaultLookup,
+  logger = null,
+  context = null,
+  withTicket = false,
+  ticketKey = undefined,
+  now = Date.now(),
+}) {
   const log = logger || require("../../utils/logger");
   const userId = String(user?._id || user?.id || "");
 
@@ -65,6 +82,19 @@ async function verifyPayoutRecipient({ user, body, lookup = defaultLookup, logge
     outcome: rules.outcomeCode(response),
     ...(context ? { context: String(context) } : {}),
   });
+
+  if (withTicket && input.rail === "mobilemoney") {
+    const verificationTicket = ticketRules.issueTicket({
+      key: ticketKey === undefined ? ticketRules.processTicketKey() : ticketKey,
+      userId,
+      rail: input.rail,
+      provider: input.provider,
+      phoneE164: input.phoneE164,
+      outcome: ticketRules.outcomeFromResponse(response),
+      now,
+    });
+    if (verificationTicket) return { ...response, verificationTicket };
+  }
 
   return response;
 }

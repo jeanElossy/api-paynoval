@@ -12,7 +12,7 @@ const { verifyPayoutRecipient } = require("../services/payoutRecipients/recipien
 
 const verify = asyncHandler(async (req, res) => {
   res.set("Cache-Control", "no-store");
-  const out = await verifyPayoutRecipient({ user: req.user, body: req.body });
+  const out = await verifyPayoutRecipient({ user: req.user, body: req.body, withTicket: true });
   res.status(200).json({ success: true, ...out });
 });
 

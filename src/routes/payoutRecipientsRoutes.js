@@ -36,15 +36,13 @@ const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
 const requireProvenUser = require("../middleware/requireProvenUser");
 const { requireVerifiedAccount } = require("../middleware/requireTransactionEligibility");
-const { createRecipientVerifyLimiter } = require("../middleware/recipientVerifyLimiter");
-const { createSharedLimiterStore } = require("../services/sharedLimiterStore");
+// Magasin et compteur PARTAGÉS avec l'initiation d'un transfert (2026-12-13).
+const { recipientVerifyLimiter } = require("../services/payoutRecipients/recipientVerifyQuota");
 const controller = require("../controllers/payoutRecipientsController");
 
 const router = express.Router();
 
-const verifyLimiter = createRecipientVerifyLimiter({
-  store: createSharedLimiterStore({ prefix: "rl:tx-core-recipient-verify:" }).store,
-});
+const verifyLimiter = recipientVerifyLimiter;
 
 router.post("/verify", protect, requireProvenUser, requireVerifiedAccount, verifyLimiter, controller.verify);
 

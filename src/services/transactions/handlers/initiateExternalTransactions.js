@@ -728,7 +728,9 @@ async function initiateOutboundExternal(req, res, next) {
       const rawPhone = isCardPayout
         ? body.recipientPhone || body.recipientInfo?.phone || body.beneficiary?.phoneNumber
         : externalRecipientMeta.phoneNumber;
-      const ISO_BY_KEY = { "cote d'ivoire": "CI", mali: "ML", "burkina faso": "BF" };
+      // Mobile money V1 = Côte d'Ivoire seulement (décision du 2026-12-13,
+      // `COUNTRY_RULES`) : aucun indicatif d'un autre pays n'est supposé.
+      const ISO_BY_KEY = { "cote d'ivoire": "CI" };
       const iso = ISO_BY_KEY[String(corridorLock.lockedTargetCountry || "").toLowerCase()] || "";
 
       claimPhoneE164 = normalizeE164(rawPhone) || toE164(rawPhone, iso).e164 || null;
@@ -758,6 +760,9 @@ async function initiateOutboundExternal(req, res, next) {
         senderUser,
         provider,
         phoneE164: claimPhoneE164,
+        // Ticket de la vérification montrée à l'expéditeur (2026-12-13) : s'il
+        // vaut pour ce compte, cet opérateur et ce numéro, aucun second appel.
+        ticket: body.recipientVerificationTicket,
       });
     }
     let claimToken = null;

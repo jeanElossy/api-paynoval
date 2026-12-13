@@ -44,7 +44,8 @@
 const createError = require("http-errors");
 
 const { resolveUserMode } = require("../../utils/accountMode");
-const { VERIFY_REASONS } = require("./recipientNameRules");
+const { VERIFY_REASONS, normalizeVerifyInput } = require("./recipientNameRules");
+const ticketRules = require("./verificationTicket");
 
 const RECIPIENT_ACCOUNT_NOT_FOUND = "RECIPIENT_ACCOUNT_NOT_FOUND";
 
@@ -56,7 +57,54 @@ const RECIPIENT_ACCOUNT_NOT_FOUND_MESSAGE =
 const GATE_OUTCOMES = Object.freeze({
   NOT_APPLICABLE: "NOT_APPLICABLE",
   LOOKUP_ERROR: "LOOKUP_ERROR",
+  QUOTA_EXCEEDED: "QUOTA_EXCEEDED",
+  QUOTA_ERROR: "QUOTA_ERROR",
 });
+
+function defaultConsumeQuota(userId) {
+  return require("./recipientVerifyQuota").consumeRecipientVerifyQuota(userId);
+}
+
+const NOT_VERIFIED_CONSEQUENCE = "nom non vérifié : le transfert continue par le lien de réclamation";
+
+/**
+ * Le ticket de la vérification montrée à l'expéditeur, s'il vaut pour CETTE
+ * initiation (même compte, même opérateur canonique, même numéro, non expiré,
+ * signature exacte). Sinon `null` — et la raison est journalisée.
+ */
+function readInitiationTicket({ ticket, userId, provider, phoneE164, ticketKey, now, log }) {
+  if (ticket === undefined || ticket === null || ticket === "") return null;
+
+  let canonical = null;
+  try {
+    canonical = normalizeVerifyInput({ rail: "mobilemoney", provider, phone: phoneE164 });
+  } catch {
+    canonical = null;
+  }
+
+  const read = canonical
+    ? ticketRules.readTicket({
+        key: ticketKey === undefined ? ticketRules.processTicketKey() : ticketKey,
+        ticket,
+        userId,
+        rail: canonical.rail,
+        provider: canonical.provider,
+        phoneE164: canonical.phoneE164,
+        now,
+      })
+    : { valid: false, reason: ticketRules.TICKET_REJECTIONS.MISMATCH };
+
+  if (!read.valid) {
+    // Le compte et la raison, jamais le ticket, le numéro ni le nom (règle B.4).
+    log.info("[recipient-gate] ticket de vérification non retenu : nouvelle consultation", {
+      userId,
+      code: read.reason,
+    });
+    return null;
+  }
+
+  return read.outcome;
+}
 
 function defaultVerify(args) {
   return require("./recipientVerificationService").verifyPayoutRecipient(args);
@@ -105,7 +153,11 @@ async function assertRecipientAccountExists({
   senderUser,
   provider,
   phoneE164,
+  ticket = undefined,
   verify = defaultVerify,
+  consumeQuota = defaultConsumeQuota,
+  ticketKey = undefined,
+  now = Date.now(),
   logger = null,
 } = {}) {
   if (!isRecipientAccountCheckRequired({ operationType, isMobileMoneyPayout })) {
@@ -114,6 +166,60 @@ async function assertRecipientAccountExists({
 
   const log = logger || require("../../utils/logger");
   const userId = String(senderUser?._id || senderUser?.id || "");
+
+  /**
+   * 1. LE TICKET (2026-12-13, modèle « vérification du bénéficiaire ») : le
+   *    résultat montré à l'expéditeur, signé par Tx-Core, s'applique tel quel
+   *    — aucun second appel à l'opérateur, aucun délai à l'envoi.
+   */
+  const ticketOutcome = readInitiationTicket({ ticket, userId, provider, phoneE164, ticketKey, now, log });
+
+  if (ticketOutcome === ticketRules.TICKET_OUTCOMES.NOT_FOUND) {
+    log.warn("[recipient-gate] transfert refusé : aucun compte pour ce numéro", {
+      userId,
+      code: RECIPIENT_ACCOUNT_NOT_FOUND,
+      source: "ticket",
+    });
+    throw createError(422, RECIPIENT_ACCOUNT_NOT_FOUND_MESSAGE, {
+      code: RECIPIENT_ACCOUNT_NOT_FOUND,
+    });
+  }
+
+  if (ticketOutcome) {
+    return {
+      checked: true,
+      outcome: ticketOutcome === ticketRules.TICKET_OUTCOMES.FOUND ? "VERIFIED" : ticketOutcome,
+      source: "ticket",
+    };
+  }
+
+  /**
+   * 2. SANS TICKET VALABLE (ancienne app, ticket expiré, autre numéro) : la
+   *    consultation est faite ici, et DÉCOMPTÉE dans le même plafond que la
+   *    route (20 / heure / compte) — elle y échappait. Plafond atteint ou
+   *    compteur illisible : pas de consultation (aucune énumération possible
+   *    par ce chemin), le transfert garde la protection du lien. Journalisé.
+   */
+  let quota;
+  try {
+    quota = await consumeQuota(userId);
+  } catch (err) {
+    log.warn("[recipient-gate] plafond de consultations illisible : pas de consultation", {
+      userId,
+      code: lookupErrorCode(err),
+      consequence: NOT_VERIFIED_CONSEQUENCE,
+    });
+    return { checked: false, outcome: GATE_OUTCOMES.QUOTA_ERROR };
+  }
+
+  if (quota?.allowed !== true) {
+    log.warn("[recipient-gate] plafond de consultations atteint : pas de consultation", {
+      userId,
+      code: "RECIPIENT_VERIFY_RATE_LIMITED",
+      consequence: NOT_VERIFIED_CONSEQUENCE,
+    });
+    return { checked: false, outcome: GATE_OUTCOMES.QUOTA_EXCEEDED };
+  }
 
   let response;
 
@@ -137,7 +243,7 @@ async function assertRecipientAccountExists({
     log.warn("[recipient-gate] consultation du nom en échec", {
       userId,
       code: lookupErrorCode(err),
-      consequence: "nom non vérifié : le transfert continue par le lien de réclamation",
+      consequence: NOT_VERIFIED_CONSEQUENCE,
     });
     return { checked: false, outcome: GATE_OUTCOMES.LOOKUP_ERROR };
   }

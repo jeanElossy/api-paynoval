@@ -65,6 +65,9 @@ function transferArgs(overrides = {}) {
     provider: "orange",
     phoneE164: PHONE,
     logger: silentLogger(),
+    // Plafond partagé (2026-12-13) : testé à part (`recipientVerificationTicket.test.js`) ;
+    // ici, quota disponible, pour juger la seule consultation.
+    consumeQuota: async () => ({ allowed: true, totalHits: 1 }),
     ...overrides,
   };
 }
