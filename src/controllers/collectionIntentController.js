@@ -57,7 +57,7 @@ async function initiate(req, res) {
     const { getTxConn } = require("../config/db");
     const conn = getTxConn();
 
-    const { intent, replayed } = await initiateCollection(conn, {
+    const { intent, replayed, nextAction = null } = await initiateCollection(conn, {
       idempotencyKey: extraireCleIdempotence(req),
       rail: corps.rail,
       provider: corps.provider,
@@ -81,6 +81,9 @@ async function initiate(req, res) {
         amount: intent.amount,
         currency: intent.currency,
         providerReference: intent.providerReference || null,
+        // Consigne au payeur (valider sur le téléphone, code, page de
+        // l'opérateur) ; `null` quand il n'y a rien à faire.
+        nextAction,
       },
       /**
        * Dit en toutes lettres ce que le code HTTP ne dit pas. Une page de

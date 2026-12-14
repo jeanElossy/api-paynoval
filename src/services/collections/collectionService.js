@@ -544,7 +544,18 @@ async function initiateCollection(conn, entree = {}) {
     );
   }
 
-  return { intent: { ...doc, ...maj }, replayed: false };
+  /**
+   * Ce que le PAYEUR doit faire pour que le prélèvement aboutisse (Monerails :
+   * valider sur son téléphone, saisir un code, ou suivre une page de
+   * l'opérateur). Déjà filtré par l'adaptateur : type fermé, code USSD, adresse
+   * https d'un hôte autorisé — jamais le texte libre du prestataire. Non
+   * conservé : c'est une consigne du moment, pas un état.
+   */
+  const nextAction = accepte && resultat?.nextAction && typeof resultat.nextAction === "object"
+    ? resultat.nextAction
+    : null;
+
+  return { intent: { ...doc, ...maj }, replayed: false, nextAction };
 }
 
 /**
@@ -609,6 +620,28 @@ async function confirmCollection(conn, entree = {}) {
      * non un accident : on ne rejoue rien.
      */
     return { intent, changed: false, outcome: "replay" };
+  }
+
+  /**
+   * MONTANT RELU (2026-12-14). Quand l'adaptateur garantit avoir relu montant et
+   * devise chez le prestataire (`amountVerified`, Monerails), ils doivent être
+   * EXACTEMENT ceux de l'intention. Un écart n'est jamais confirmé : l'intention
+   * reste ouverte, l'erreur remonte (le registre garde l'événement en échec).
+   */
+  if (entree.amountVerified === true) {
+    const annonce = Number(entree.amount);
+    const attendu = Number(intent.amount);
+
+    if (
+      !Number.isFinite(annonce) ||
+      annonce !== attendu ||
+      String(entree.currency || "").trim().toUpperCase() !== String(intent.currency || "").trim().toUpperCase()
+    ) {
+      logger.error("[collection] rappel REFUSÉ : montant ou devise différents de l'intention", {
+        reference: intent.reference,
+      });
+      throw new CollectionError(409, "SETTLEMENT_AMOUNT_MISMATCH", "Rappel incohérent avec l'encaissement.");
+    }
   }
 
   const changement = {

@@ -92,6 +92,8 @@ class ProviderConfigError extends Error {
     this.provider = provider || null;
     this.envPrefix = envPrefix || null;
     this.expose = false;
+    // Ce que voit le client : ni nom de variable ni nom de prestataire.
+    this.publicMessage = "Paiement momentanément indisponible. Réessayez plus tard.";
   }
 }
 

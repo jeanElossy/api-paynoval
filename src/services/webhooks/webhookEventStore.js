@@ -91,6 +91,14 @@ const STORED_PAYLOAD_FIELDS = Object.freeze([
    * ne change ni la déduplication ni le rejeu d'un événement déjà enregistré.
    */
   "verified",
+
+  /**
+   * `amountVerified` (2026-12-14, Monerails) — l'adaptateur a relu montant et
+   * devise chez le prestataire ; le moteur les compare alors à l'ordre envoyé.
+   * Sans ce champ, un rappel REJOUÉ depuis le registre échapperait à ce contrôle
+   * alors que le rappel direct y est soumis. Hors empreinte, comme `verified`.
+   */
+  "amountVerified",
 ]);
 
 /**

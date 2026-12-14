@@ -14,9 +14,15 @@ module.exports = (err, req, res, next) => {
   });
 
   let statusCode = err.status || err.statusCode || 500;
+  // `publicMessage` (2026-12-14) : une erreur NON exposable peut porter un
+  // message destiné au client, distinct de son message technique (nom de
+  // variable, de prestataire) qui ne va qu'au journal — Stripe distingue de même
+  // le message développeur du message client.
   let message = err.expose
     ? err.message
-    : (statusCode === 500 ? 'Une erreur interne est survenue.' : err.message);
+    : (statusCode === 500
+        ? 'Une erreur interne est survenue.'
+        : (typeof err.publicMessage === 'string' && err.publicMessage) || err.message);
 
   const response = { success: false, status: statusCode, message };
 

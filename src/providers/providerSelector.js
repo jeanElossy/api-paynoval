@@ -4,6 +4,8 @@ const waveAdapter = require("./mobilemoney/waveAdapter");
 const orangeAdapter = require("./mobilemoney/orangeAdapter");
 const mtnAdapter = require("./mobilemoney/mtnAdapter");
 const moovAdapter = require("./mobilemoney/moovAdapter");
+const monerailsAdapter = require("./mobilemoney/monerailsAdapter");
+const { MOBILE_MONEY_PSPS, resolveMobileMoneyPsp } = require("./mobileMoneyPsp");
 
 /**
  * ⚠️ AUCUN ADAPTER BANCAIRE. Le rail « bank » a été RETIRÉ le 2026-08-26.
@@ -44,9 +46,43 @@ function getMobileMoneyAdapter(provider) {
       return mtnAdapter;
     case "moov":
       return moovAdapter;
+    case "monerails":
+      return monerailsAdapter;
     default:
       throw new Error(`Unsupported mobile money provider: ${provider}`);
   }
+}
+
+/**
+ * ═══ QUI EXÉCUTE LE MOBILE MONEY RÉEL (2026-12-14) ═══════════════════════
+ *
+ * Le client choisit un OPÉRATEUR (Orange, MTN, Moov, Wave) ; le prestataire qui
+ * exécute l'ordre est un autre axe. Depuis le partenariat Monerails (décision
+ * de l'utilisateur du 2026-12-14), TOUT ordre mobile money RÉEL passe par
+ * l'agrégateur Monerails, l'opérateur devenant un champ de l'ordre.
+ *
+ *   MOBILE_MONEY_PSP=monerails  (défaut) adaptateur Monerails
+ *   MOBILE_MONEY_PSP=legacy      anciens adaptateurs par opérateur (jamais
+ *                                branchés à un opérateur réel : simulés hors
+ *                                production, refusés en production)
+ *
+ * Une valeur inconnue REFUSE (503) au lieu de retomber sur l'un ou l'autre :
+ * une faute de frappe ne choisit pas qui reçoit les ordres de paiement.
+ *
+ * La SIMULATION suit le même aiguillage : un compte de simulation reçoit
+ * l'homologue de simulation de l'adaptateur réel (voir `getProviderAdapter`).
+ *
+ * La règle elle-même vit dans `mobileMoneyPsp.js`, partagée avec le rapport de
+ * démarrage.
+ */
+
+function routeLiveMobileMoney(provider, env = process.env) {
+  // L'opérateur est validé d'abord, avec la même table que la simulation :
+  // un opérateur inconnu lève, quel que soit le prestataire.
+  const operatorAdapter = getMobileMoneyAdapter(provider);
+  if (operatorAdapter === monerailsAdapter) return monerailsAdapter;
+
+  return resolveMobileMoneyPsp(env) === "monerails" ? monerailsAdapter : operatorAdapter;
 }
 
 function getCardAdapter(provider) {
@@ -117,7 +153,9 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
     // Le vrai adapter est résolu d'abord : il valide le couple rail /
     // prestataire avec EXACTEMENT les mêmes règles (rail retiré, prestataire
     // inconnu, Stripe). Aucun appel n'est fait sur lui.
-    const real = resolveRealAdapter({ rail, provider });
+    // Même aiguillage que le réel (Monerails pour le mobile money) : l'homologue
+    // de simulation porte le nom du prestataire qui exécuterait l'ordre réel.
+    const real = resolveRealAdapter({ rail, provider, route: true });
     return getSandboxAdapter({ rail: norm(rail), realAdapter: real });
   }
 
@@ -125,7 +163,7 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
   // soit le mode porté par l'appelant.
   assertRealRailAllowed({ appEnv, rail, provider });
 
-  const adapter = resolveRealAdapter({ rail, provider });
+  const adapter = resolveRealAdapter({ rail, provider, route: true });
   const normalizedRail = norm(rail);
 
   return getTxMetrics().instrumentAdapter(adapter, {
@@ -137,7 +175,7 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
   });
 }
 
-function resolveRealAdapter({ rail, provider }) {
+function resolveRealAdapter({ rail, provider, route = false }) {
   const normalizedRail = norm(rail);
 
   let adapter;
@@ -146,7 +184,9 @@ function resolveRealAdapter({ rail, provider }) {
     case "mobilemoney":
     case "mobile_money":
     case "mobile-money":
-      adapter = getMobileMoneyAdapter(provider);
+      // `route` : aiguillage vers le prestataire qui exécute (Monerails par
+      // défaut, `MOBILE_MONEY_PSP`). Sans lui : l'adaptateur de l'opérateur.
+      adapter = route ? routeLiveMobileMoney(provider) : getMobileMoneyAdapter(provider);
       break;
 
     case "bank":
@@ -202,6 +242,9 @@ module.exports = {
   getProviderAdapter,
   lookupAccountName,
   getMobileMoneyAdapter,
+  resolveMobileMoneyPsp,
+  routeLiveMobileMoney,
+  MOBILE_MONEY_PSPS,
   // Pas de `getBankAdapter` : le rail bancaire a été retiré le 2026-08-26 (§1).
   getCardAdapter,
 };

@@ -89,6 +89,8 @@ test("un rail DÉCLARÉ mais non configuré bloque toujours le démarrage", () =
 test("un rail déclaré ET configuré démarre", () => {
   const env = {
     ...PROD,
+    // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
+    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "wave",
     WAVE_BASE_URL: "https://api.wave.example",
     WAVE_API_KEY: "k",
@@ -105,6 +107,8 @@ test("les rails NON déclarés n'apparaissent jamais en défaut", () => {
    */
   const env = {
     ...PROD,
+    // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
+    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "wave",
     WAVE_BASE_URL: "https://api.wave.example",
   };
