@@ -297,3 +297,86 @@ test("câblage : le rappel est examiné AVANT l'encaissement, et le dépôt gard
   const controller = fs.readFileSync(path.join(__dirname, "..", "src", "controllers", "cagnotteGuestRefundController.js"), "utf8");
   assert.doesNotMatch(controller, /logger\.[a-z]+\([^)]*payoutPhone/, "le numéro n'est jamais journalisé");
 });
+
+/* ── Monerails (2026-12-14) ───────────────────────────────────────────────── */
+
+const { countryFromPhone } = require("../src/providers/monerails/monerailsRules");
+
+test("versement : le nom donné par l'invité et le pays LU sur l'indicatif partent avec l'ordre", async () => {
+  const { state, deps } = makeWorld({ intent: { payerPhoneLast4: "5678", payerDisplayName: "Awa Koné" } });
+  await initiateGuestRefund(input(), deps);
+
+  assert.equal(state.payouts[0].recipient.name, "Awa Koné");
+  assert.equal(state.payouts[0].country, "CI");
+  assert.equal(countryFromPhone("+221 70 000 00 01"), "SN");
+  assert.equal(countryFromPhone("+1 514 000 0000"), null, "indicatif non servi : aucun pays deviné");
+  assert.equal(countryFromPhone("0700000001"), null, "numéro sans indicatif : aucun pays deviné");
+});
+
+test("solde du partenaire insuffisant : 503, coffre recrédité tout de suite, rien n'est parti", async () => {
+  const { state, deps } = makeWorld({
+    adapter: {
+      payout: async () => ({ ok: true, liquidityHold: true, status: "processing", providerReference: null }),
+    },
+  });
+
+  await assert.rejects(() => initiateGuestRefund(input(), deps), (err) => {
+    assert.equal(err.status, 503);
+    assert.equal(err.code, "PAYOUT_LIQUIDITY_UNAVAILABLE");
+    return true;
+  });
+  assert.equal(state.position.balance, 50000, "coffre recrédité");
+  assert.equal(state.reversals, 1);
+});
+
+test("issue inconnue chez le partenaire : INCERTAIN, rien n'est contre-passé, resoumettable", async () => {
+  let calls = 0;
+  const { state, deps } = makeWorld({
+    adapter: {
+      payout: async () => {
+        calls += 1;
+        return calls === 1
+          ? { ok: true, uncertain: true, status: "processing", providerReference: null }
+          : { ok: true, providerReference: "po_1", status: "processing" };
+      },
+    },
+  });
+
+  const first = await initiateGuestRefund(input(), deps);
+  assert.equal(first.outcome, "UNCERTAIN");
+  assert.equal(first.refund.status, STATUS.UNCERTAIN);
+  assert.equal(state.reversals, 0, "jamais rendu sur un doute");
+  assert.equal(state.position.balance, 50000 - 9975);
+
+  const again = await initiateGuestRefund(input(), deps);
+  assert.equal(again.outcome, "SUBMITTED");
+  assert.equal(state.reserves, 1, "jamais re-débité");
+});
+
+test("rappel : montant relu différent du versement envoyé ⇒ refus, rien n'est acquis ni rendu", async () => {
+  const { state, deps } = makeWorld();
+  const { refund } = await initiateGuestRefund(input(), deps);
+
+  await assert.rejects(
+    () =>
+      handleGuestRefundWebhook(
+        {
+          reference: refund.reference,
+          providerStatus: "failed",
+          amountVerified: true,
+          amount: 1,
+          currency: "XOF",
+        },
+        deps
+      ),
+    { code: "SETTLEMENT_AMOUNT_MISMATCH" }
+  );
+  assert.equal(state.reversals, 0);
+  assert.equal(state.refunds.get(refund.reference).status, STATUS.SUBMITTED);
+
+  const ok = await handleGuestRefundWebhook(
+    { reference: refund.reference, providerStatus: "failed", amountVerified: true, amount: 9975, currency: "XOF" },
+    deps
+  );
+  assert.equal(ok.body.status, STATUS.REVERSED);
+});
