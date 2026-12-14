@@ -4,6 +4,28 @@ const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
 
+/**
+ * Rang d'essai d'un ordre chez le prestataire (`metadata.providerAttempt`).
+ * Il ne change QUE pour un nouvel essai après un refus SANS objet créé (solde
+ * Monerails insuffisant) : la clé d'idempotence de l'ordre en dépend. Absent ou
+ * illisible ⇒ 1, le premier essai.
+ */
+function providerAttemptOf(tx) {
+  const n = Number(tx?.metadata?.providerAttempt);
+  return Number.isSafeInteger(n) && n > 1 ? n : 1;
+}
+
+/**
+ * Issue INCERTAINE ou attente de LIQUIDITÉ (adaptateur Monerails). Booléens
+ * normalisés seulement — aucune donnée prestataire brute ne remonte par ici.
+ */
+function executionFlags(result) {
+  return {
+    uncertain: result?.uncertain === true,
+    liquidityHold: result?.liquidityHold === true,
+  };
+}
+
 function buildMobileMoneyPayoutPayload(tx) {
   const md = tx.metadata || {};
   const ext = md.externalRecipient || {};
@@ -14,6 +36,7 @@ function buildMobileMoneyPayoutPayload(tx) {
     idempotencyKey: tx.idempotencyKey || tx.reference,
     providerReference: tx.providerReference || null,
     flow: tx.flow,
+    attempt: providerAttemptOf(tx),
 
     /** Règle B.2 — voir `utils/montant.js`. Absent ⇒ on ARRÊTE, pas 0. */
     amount: exigerMontant(
@@ -68,6 +91,7 @@ function buildMobileMoneyCollectionPayload(tx) {
     idempotencyKey: tx.idempotencyKey || tx.reference,
     providerReference: tx.providerReference || null,
     flow: tx.flow,
+    attempt: providerAttemptOf(tx),
 
     /** Règle B.2 — voir `utils/montant.js`. */
     amount: exigerMontant(
@@ -176,6 +200,7 @@ async function executeMobileMoneyPayout({ req, transaction }) {
       result?.providerReference ||
       transaction.providerReference ||
       null,
+    ...executionFlags(result),
     raw: result?.raw || result || null,
   };
 }
@@ -236,11 +261,20 @@ async function startMobileMoneyCollection({ req, transaction }) {
       result?.providerReference ||
       transaction.providerReference ||
       null,
+    ...executionFlags(result),
+    /**
+     * Ce que le payeur doit faire pour valider le dépôt (Monerails : valider
+     * sur son téléphone, saisir un code, page de l'opérateur). Déjà mis en
+     * liste blanche par l'adaptateur ; `submitExternalExecution` le rend tel
+     * quel à l'app.
+     */
+    nextAction: result?.nextAction || null,
     raw: result?.raw || result || null,
   };
 }
 
 module.exports = {
+  providerAttemptOf,
   executeMobileMoneyPayout,
   startMobileMoneyCollection,
 };

@@ -172,7 +172,8 @@ test("les CINQ prestataires sont inventoriés — ni bancaire, ni Stripe", () =>
     );
   }
 
-  const report = describeProviderRails({ NODE_ENV: "development" });
+  // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
+  const report = describeProviderRails({ NODE_ENV: "development", MOBILE_MONEY_PSP: "legacy" });
   assert.equal(report.rails.length, 5);
   assert.equal(report.mocked.length, 5, "rien n'est configuré ⇒ tout est simulé hors prod");
   assert.equal(report.ok, true);
@@ -197,6 +198,7 @@ test("l'inventaire ne s'arrête pas au premier rail cassé", () => {
 test("un inventaire mixte sépare correctement réels, simulés et cassés", () => {
   const report = describeProviderRails({
     NODE_ENV: "production",
+    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "orange,mtn,moov,wave,visa_direct",
     WAVE_BASE_URL: "https://api.wave.example",
     ORANGE_BASE_URL: "https://api.orange.example",
@@ -249,6 +251,7 @@ test("le rapport signale explicitement qu'aucun rail réel n'existe", () => {
   const text = formatProviderRailsReport(
     describeProviderRails({
       NODE_ENV: "development",
+      MOBILE_MONEY_PSP: "legacy",
       PROVIDER_RAILS_ENABLED: "orange,mtn,moov,wave,visa_direct",
     })
   ).join("\n");

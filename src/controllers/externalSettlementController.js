@@ -42,6 +42,7 @@ const {
   toFloat,
 } = require("../services/transactions/shared/helpers");
 const { returnOutboundFundsOnFailure } = require("../services/transactions/shared/outboundFailureFunds");
+const { checkSettlementIdentity } = require("../services/settlement/settlementIdentity");
 
 const {
   isOutboundExternalFlow,
@@ -746,6 +747,30 @@ async function settleExternalTransaction(payload = {}) {
         expectedMode,
       });
       throw createError(404, "Transaction webhook introuvable");
+    }
+
+    /**
+     * IDENTITÉ DU RÈGLEMENT (2026-12-14) — `services/settlement/settlementIdentity.js`.
+     *
+     * Le rappel doit désigner CETTE transaction (référence prestataire et
+     * référence PayNoval concordantes) et, quand l'adaptateur a relu le montant
+     * chez le prestataire, pour EXACTEMENT le montant et la devise de l'ordre
+     * envoyé. Un écart ARRÊTE le règlement avant toute écriture (règle B.2) :
+     * rien n'est crédité ni rendu, l'événement reste en échec au registre et
+     * la réconciliation le signale.
+     */
+    const identity = checkSettlementIdentity(tx, payload);
+
+    if (!identity.ok) {
+      logger.error("[settlement] rappel REFUSÉ : identité du règlement incohérente", {
+        transactionId: tx._id.toString(),
+        code: identity.code,
+        eventId: payload.eventId || null,
+        provider: payload.provider || null,
+      });
+      throw createError(409, "Rappel incohérent avec la transaction", {
+        code: identity.code,
+      });
     }
 
     if (hasWebhookEventBeenSeen(tx, payload)) {

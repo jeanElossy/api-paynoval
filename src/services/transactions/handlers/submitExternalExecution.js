@@ -84,6 +84,11 @@ const EXECUTION_RESULT_FIELDS = Object.freeze([
   "externalStatus",
   "status",
   "errorCode",
+  // Monerails (2026-12-14) : booléens normalisés — issue inconnue à relire,
+  // versement en attente de liquidité. Ils seront lus par le rattrapage des
+  // ordres Monerails (lot suivant). Aucune donnée personnelle.
+  "uncertain",
+  "liquidityHold",
 ]);
 
 /** Bornes identiques à celles du registre de webhooks (`lastError`, 300). */

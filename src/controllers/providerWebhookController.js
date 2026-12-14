@@ -595,6 +595,11 @@ function buildSettlementPayload(parsed, req, rail, provider) {
     verified: parsed?.verified === true,
     verificationReason: parsed?.verificationReason || null,
 
+    // `true` seulement quand l'adaptateur a RELU montant et devise chez le
+    // prestataire (Monerails) : le moteur les compare alors à l'ordre envoyé
+    // (`services/settlement/settlementIdentity.js`).
+    amountVerified: parsed?.amountVerified === true,
+
     raw,
   };
 }
@@ -660,6 +665,9 @@ async function traiterCommeEncaissement(charge) {
     reference: charge.reference,
     providerReference: charge.providerReference,
     providerStatus: charge.providerStatus,
+    amountVerified: charge.amountVerified === true,
+    amount: charge.amount,
+    currency: charge.currency,
   });
 
   if (!confirmation) return null;
@@ -780,6 +788,24 @@ async function providerWebhookController(req, res, next) {
       });
 
       throw createError(401, `Signature webhook invalide (${provider})`);
+    }
+
+    /**
+     * Événement AUTHENTIQUE qui ne porte aucun règlement (Monerails : cartes,
+     * règlements vers notre compte…). On l'acquitte — APRÈS la vérification de
+     * signature, jamais avant — sans rien enregistrer ni régler : sinon le
+     * prestataire le réémettrait pendant des heures. Seul un adaptateur peut
+     * poser `ignored`, et seulement sur un rappel qu'il a vérifié.
+     */
+    if (parsed.ignored === true) {
+      logger.info("[providerWebhook] événement authentique sans règlement, acquitté", {
+        provider,
+        rail,
+        eventId: parsed.eventId || null,
+        eventType: parsed.eventType || null,
+      });
+
+      return res.status(200).json({ success: true, ignored: true });
     }
 
     const settlementPayload = buildSettlementPayload(parsed, req, rail, provider);

@@ -59,6 +59,43 @@
  */
 
 const { inspectProviderMode } = require("./providerMode");
+const { resolveMobileMoneyPsp } = require("./mobileMoneyPsp");
+const { describeMonerails } = require("./monerails/monerailsClient");
+
+/**
+ * Qui exécute le mobile money réel, et est-il prêt ? (2026-12-14)
+ *
+ * Avec `MOBILE_MONEY_PSP=monerails` (défaut), les opérateurs ne sont plus
+ * appelés en direct : leurs variables `<OPÉRATEUR>_*` ne disent RIEN de la
+ * capacité à payer. Un opérateur est alors prêt si, et seulement si, Monerails
+ * l'est : clé conforme à l'environnement (test hors production, réelle en
+ * production) ET secret des rappels posé — sans ce dernier, chaque prélèvement
+ * resterait en attente pour toujours, l'argent pris chez le payeur.
+ */
+function describeMobileMoneyExecution(env) {
+  let psp;
+  try {
+    psp = resolveMobileMoneyPsp(env);
+  } catch (err) {
+    return { psp: null, error: err.message, code: err.code, monerails: null };
+  }
+
+  if (psp !== "monerails") return { psp, error: null, code: null, monerails: null };
+
+  const monerails = describeMonerails(env);
+  const ready = monerails.apiReady && monerails.webhooksReady;
+
+  return {
+    psp,
+    monerails,
+    error: ready
+      ? null
+      : !monerails.apiReady
+        ? `Monerails : API ${monerails.api}`
+        : `Monerails : rappels ${monerails.webhooks}`,
+    code: ready ? null : !monerails.apiReady ? "MONERAILS_API_NOT_READY" : "MONERAILS_WEBHOOKS_NOT_READY",
+  };
+}
 
 /**
  * Les sept rails, avec leur préfixe d'environnement.
@@ -110,11 +147,22 @@ function resolveEnabledRails(env = process.env) {
  */
 function describeProviderRails(env = process.env) {
   const actives = resolveEnabledRails(env);
+  const mobileMoney = describeMobileMoneyExecution(env);
 
   const rails = RAILS.map(({ rail, provider, envPrefix }) => {
     const baseURL = String(env[`${envPrefix}_BASE_URL`] || "").trim();
 
-    const state = inspectProviderMode({ provider, envPrefix, baseURL, env });
+    const state =
+      rail === "mobilemoney" && mobileMoney.psp !== "legacy"
+        ? // Exécuté par Monerails (ou prestataire inconnu) : l'état de
+          // l'opérateur EST celui de l'exécutant.
+          {
+            ok: !mobileMoney.error,
+            mock: false,
+            reason: mobileMoney.psp ? `via ${mobileMoney.psp}` : "prestataire mobile money invalide",
+            error: mobileMoney.error ? { message: mobileMoney.error, code: mobileMoney.code } : null,
+          }
+        : inspectProviderMode({ provider, envPrefix, baseURL, env });
 
     /**
      * Sans liste déclarée, aucun rail n'est « activé » : on n'exige rien, et
@@ -153,6 +201,8 @@ function describeProviderRails(env = process.env) {
     broken: rails.filter((r) => r.enabled && !r.ok),
     ok: rails.every((r) => !r.enabled || r.ok),
     declared: actives !== null,
+    mobileMoneyPsp: mobileMoney.psp,
+    monerails: mobileMoney.monerails,
   };
 }
 
@@ -164,6 +214,22 @@ function describeProviderRails(env = process.env) {
  */
 function formatProviderRailsReport(report) {
   const lines = [];
+
+  // L'exécutant du mobile money, toujours dit — sans clé ni secret.
+  if (report.monerails) {
+    const m = report.monerails;
+    const line =
+      `[providers] mobile money exécuté par Monerails (APP_ENV=${m.appEnv}) — ` +
+      `API : ${m.api} ; rappels : ${m.webhooks}`;
+    lines.push(m.apiReady && m.webhooksReady ? line : line.replace("[providers] ", "[providers] ⚠️  "));
+  } else if (report.mobileMoneyPsp === "legacy") {
+    lines.push(
+      "[providers] ⚠️  MOBILE_MONEY_PSP=legacy : adaptateurs par opérateur (aucun " +
+        "n'est contracté) — bascule de secours, pas un mode d'exploitation."
+    );
+  } else if (report.mobileMoneyPsp === null) {
+    lines.push("[providers] ❌ MOBILE_MONEY_PSP invalide : aucun ordre mobile money n'est routé.");
+  }
 
   if (report.live.length) {
     lines.push(
@@ -180,8 +246,17 @@ function formatProviderRailsReport(report) {
     );
   }
 
+  // Une cause commune (ex. Monerails non prêt pour les quatre opérateurs) se
+  // dit UNE fois, avec la liste des rails touchés : un journal qui répète
+  // la même erreur quatre fois est un journal qu'on cesse de lire.
+  const byError = new Map();
   for (const r of report.broken) {
-    lines.push(`[providers] ❌ ${r.provider}[${r.rail}] : ${r.error}`);
+    const key = `${r.rail}\u0000${r.error}`;
+    if (!byError.has(key)) byError.set(key, { rail: r.rail, error: r.error, providers: [] });
+    byError.get(key).providers.push(r.provider);
+  }
+  for (const { rail, error, providers } of byError.values()) {
+    lines.push(`[providers] ❌ ${providers.join(", ")}[${rail}] : ${error}`);
   }
 
   /**
@@ -242,6 +317,7 @@ function assertProviderRails(env = process.env) {
 }
 
 module.exports = {
+  describeMobileMoneyExecution,
   RAILS,
   resolveEnabledRails,
   describeProviderRails,
