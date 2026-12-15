@@ -44,6 +44,7 @@ const { getTxConn } = require("../../config/db");
 const { withCronLock, WORKER_ID } = require("../cronLock");
 const { WORKERS, declareWorker } = require("../workerMetrics");
 const { reconcileTransactions } = require("./transactionReconciliationService");
+const { reconcileAgainstMonerails } = require("./monerailsReconciliationService");
 const {
   reconcileAgainstProviders,
 } = require("./providerReconciliationService");
@@ -122,11 +123,13 @@ function axeWalletLedgerActif() {
   );
 }
 
-function mergeReports(internal, provider, walletLedger = null) {
+function mergeReports(internal, provider, walletLedger = null, monerails = null) {
   const anomalies = [
     ...(Array.isArray(internal?.anomalies) ? internal.anomalies : []),
     ...(Array.isArray(provider?.anomalies) ? provider.anomalies : []),
     ...(Array.isArray(walletLedger?.anomalies) ? walletLedger.anomalies : []),
+    // Quatrième axe (2026-12-15) : ce que Monerails a réellement exécuté.
+    ...(Array.isArray(monerails?.anomalies) ? monerails.anomalies : []),
   ];
 
   return {
@@ -146,6 +149,8 @@ function mergeReports(internal, provider, walletLedger = null) {
       reservations: internal?.checked?.reservations || 0,
       providerEvents: provider?.checked?.providerEvents || 0,
       awaitingSettlement: provider?.checked?.awaitingSettlement || 0,
+      monerailsOrders: monerails?.checked?.monerailsOrders || 0,
+      monerailsUnverifiable: monerails?.checked?.monerailsUnverifiable || 0,
     },
     registry: provider?.registry ?? null,
     anomalies,
@@ -345,7 +350,21 @@ async function runReconciliationOnce({
             })
           : null;
 
-        const report = mergeReports(internal, provider, walletLedger);
+        /**
+         * Rapprochement avec Monerails (2026-12-15), lecture seule. Son échec
+         * n'interrompt pas les trois autres axes : il est journalisé et le
+         * rapport dit qu'il manque.
+         */
+        let monerails = null;
+        try {
+          monerails = await reconcileAgainstMonerails({ sinceHours });
+          if (monerails?.skipped) logger.info?.(`[RECONCILE] axe Monerails sauté : ${monerails.reason}`);
+        } catch (err) {
+          logger.error?.("[RECONCILE] axe Monerails en échec : écarts non contrôlés ce tour", {
+            message: err?.message || String(err),
+          });
+        }
+        const report = mergeReports(internal, provider, walletLedger, monerails);
         const durationMs = Date.now() - t0;
 
         const doc = buildRunDocument(report, {
