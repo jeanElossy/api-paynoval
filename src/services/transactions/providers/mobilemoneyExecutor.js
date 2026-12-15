@@ -1,6 +1,11 @@
 "use strict";
 
 const { sanitizeMobileMoneyNextAction } = require("./nextAction");
+const { isUsableName, cleanName } = require("../../payoutRecipients/payoutRecipientName");
+
+function usableRecipientName(value) {
+  return isUsableName(value) ? cleanName(value) : null;
+}
 const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
@@ -51,7 +56,10 @@ function buildMobileMoneyPayoutPayload(tx) {
 
     recipient: {
       phone: ext.phoneNumber || tx.recipientPhone || null,
-      name: ext.recipientName || tx.nameDestinataire || null,
+      // Jamais le texte de remplissage « Bénéficiaire externe » (transactions
+      // antérieures au 2026-12-15) : sans nom réel, l'adaptateur REFUSE avant
+      // tout envoi et les fonds sont rendus.
+      name: usableRecipientName(ext.recipientName) || usableRecipientName(tx.nameDestinataire) || null,
     },
 
     phone: ext.phoneNumber || tx.recipientPhone || null,

@@ -1,6 +1,7 @@
 // File: src/services/transactions/handlers/initiateExternalTransactions.js
 "use strict";
 
+const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
 const createError = require("http-errors");
 const { USER_MODE_FIELDS, resolveUserMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
@@ -656,6 +657,18 @@ async function initiateOutboundExternal(req, res, next) {
     const provider = resolveProviderForFlow(flow, body);
     const externalRecipientMeta = buildRecipientExternalMeta(flow, body);
 
+    /**
+     * Nom du destinataire d'un versement mobile money (2026-12-15) — exigé par
+     * le prestataire, contrôlé AVANT toute réservation de fonds. Retrait : le
+     * nom du titulaire du compte ; transfert : le nom saisi par l'expéditeur.
+     * Jamais le texte de remplissage « Bénéficiaire externe » (règle B.2).
+     */
+    const payoutRecipientName =
+      flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT
+        ? resolvePayoutRecipientName({ operationType, body, senderUser })
+        : null;
+    if (payoutRecipientName) externalRecipientMeta.recipientName = payoutRecipientName;
+
     const {
       country: resolvedCountry,
       fromCountry,
@@ -924,7 +937,7 @@ async function initiateOutboundExternal(req, res, next) {
 
             senderName: senderUser.fullName,
             senderEmail: senderUser.email,
-            nameDestinataire: pickExternalDisplayName(body),
+            nameDestinataire: payoutRecipientName || pickExternalDisplayName(body),
             recipientEmail: pickExternalRecipientEmail(body),
 
             destination: destinationValue,
