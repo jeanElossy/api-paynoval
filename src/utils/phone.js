@@ -51,8 +51,13 @@ const COUNTRY_DIAL = Object.freeze({
   ML: { dial: "223", localMin: 8, localMax: 8 },
   CM: { dial: "237", localMin: 8, localMax: 9 },
   SN: { dial: "221", localMin: 9, localMax: 9 },
-  BJ: { dial: "229", localMin: 8, localMax: 8 },
+  // Bénin : dix chiffres depuis le 2024-11-30 (« 01 » + huit) ; huit encore
+  // admis, format des numéros de test du prestataire mobile money.
+  BJ: { dial: "229", localMin: 8, localMax: 10 },
   TG: { dial: "228", localMin: 8, localMax: 8 },
+  // Zone XOF ouverte en DESTINATION le 2026-12-15 (versements Monerails).
+  NE: { dial: "227", localMin: 8, localMax: 8 },
+  GW: { dial: "245", localMin: 9, localMax: 9 },
 });
 
 /** E.164 : 7 à 15 chiffres, indicatif compris. */

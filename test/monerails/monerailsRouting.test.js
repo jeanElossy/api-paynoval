@@ -30,11 +30,18 @@ test("chaque opérateur servi est exécuté par Monerails — et lui seul", () =
   for (const operator of ["orange", "mtn", "moov", "wave", "ORANGE", " Wave ", "monerails"]) {
     assert.equal(selector.getMobileMoneyAdapter(operator), monerailsAdapter, operator);
   }
-  assert.deepEqual([...selector.MOBILE_MONEY_OPERATORS].sort(), ["moov", "mtn", "orange", "wave"]);
+  // Catalogue unique : zone XOF ouverte le 2026-12-15.
+  assert.deepEqual(
+    [...selector.MOBILE_MONEY_OPERATORS].sort(),
+    Object.keys(require("../../src/providers/monerails/monerailsRules").MOBILE_MONEY_OPERATOR_CATALOG).sort()
+  );
+  for (const operator of ["free", "tmoney", "celtiis", "airtel", "djamo"]) {
+    assert.equal(selector.getMobileMoneyAdapter(operator), monerailsAdapter, operator);
+  }
 });
 
 test("un opérateur inconnu est REFUSÉ, jamais confié à Monerails « au cas où »", () => {
-  for (const operator of ["djamo", "", "free", "airtel"]) {
+  for (const operator of ["mpesa", "", "vodafone", "airtel_tigo_inconnu"]) {
     assert.throws(() => selector.getMobileMoneyAdapter(operator), /Unsupported mobile money provider/, operator);
   }
 });

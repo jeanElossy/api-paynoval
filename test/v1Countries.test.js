@@ -56,13 +56,22 @@ const RETIRED = [
   ["Burkina Faso", "XOF", "BF"],
 ];
 
-test("exactly two countries are served, and both open accounts", () => {
-  assert.deepEqual(Object.keys(COUNTRY_RULES).sort(), ["canada", "cote d'ivoire"]);
+test("two ACCOUNT countries; the XOF zone is a DESTINATION only (2026-12-15)", () => {
+  const destinations = ["benin", "burkina faso", "guinee bissau", "mali", "niger", "senegal", "togo"];
+  assert.deepEqual(Object.keys(COUNTRY_RULES).sort(), ["benin", "burkina faso", "canada", "cote d'ivoire", "guinee bissau", "mali", "niger", "senegal", "togo"]);
   const opening = Object.entries(COUNTRY_RULES)
     .filter(([, r]) => r.accountOpening === true)
     .map(([k]) => k)
     .sort();
-  assert.deepEqual(opening, ["canada", "cote d'ivoire"]);
+  assert.deepEqual(opening, ["canada", "cote d'ivoire"], "accounts stay in the two V1 countries");
+  for (const key of destinations) {
+    const r = COUNTRY_RULES[key];
+    assert.equal(r.accountOpening, false, key);
+    assert.deepEqual(r.depositRails, [], `${key}: no deposit`);
+    assert.deepEqual(r.withdrawRails, [], `${key}: no withdrawal`);
+    assert.deepEqual(r.transferPayoutRails, ["mobilemoney"], `${key}: mobile money reception only`);
+    assert.equal(r.currency, "XOF", key);
+  }
 });
 
 test("internal transfers between the two account countries, both ways", () => {
@@ -123,10 +132,18 @@ test("mobile money transfers to Côte d'Ivoire, from either account country, all
   }
 });
 
-test("no mobile money transfer outside Côte d'Ivoire (Mali and Burkina Faso retired)", () => {
-  refusedWith(() => momoPayout("Mali", "+22370102030", "orange"), "DESTINATION_COUNTRY_NOT_SUPPORTED");
-  refusedWith(() => momoPayout("Burkina Faso", "+22670102030", "moov"), "DESTINATION_COUNTRY_NOT_SUPPORTED");
-  refusedWith(() => momoPayout("Sénégal", "+221701020304", "orange"), "DESTINATION_COUNTRY_NOT_SUPPORTED");
+test("mobile money transfers to the XOF zone (2026-12-15), with an operator served THERE", () => {
+  assert.equal(momoPayout("Mali", "+22370102030", "orange").ok, true);
+  assert.equal(momoPayout("Burkina Faso", "+22670102030", "moov").ok, true);
+  assert.equal(momoPayout("Sénégal", "+221701020304", "orange", user("Côte d'Ivoire", "XOF")).ok, true);
+  assert.equal(momoPayout("Togo", "+22890102030", "tmoney").ok, true);
+  // An operator of another country is refused, never routed « au cas où ».
+  refusedWith(() => momoPayout("Mali", "+22370102030", "wave"), "OPERATOR_NOT_ALLOWED_FOR_COUNTRY");
+});
+
+test("no mobile money transfer outside the XOF zone (Cameroun, Ghana)", () => {
+  refusedWith(() => momoPayout("Cameroun", "+237670102030", "mtn"), "DESTINATION_COUNTRY_NOT_SUPPORTED");
+  refusedWith(() => momoPayout("Ghana", "+233201020304", "mtn"), "DESTINATION_COUNTRY_NOT_SUPPORTED");
 });
 
 const cardPayout = (toCountry, cardCountry, currencyTarget, action = "send", sender = user("Canada", "CAD")) =>
@@ -211,4 +228,23 @@ test("deposits: mobile money in Côte d'Ivoire, card in Canada — nothing elsew
       }),
     "RECEIVER_COUNTRY_NOT_SUPPORTED"
   );
+});
+
+test("operators per DESTINATION country = Monerails coverage read on 2026-12-15 (exact)", () => {
+  // Source : docs.monerails.com/coverage (« Operator codes ») ; GET /v1/operators fait foi.
+  const expected = {
+    senegal: ["emoney", "free", "orange", "wave"],
+    benin: ["celtiis", "coris", "moov", "mtn"],
+    togo: ["moov", "tmoney"],
+    "burkina faso": ["moov", "orange", "wave"],
+    mali: ["moov", "orange"],
+    niger: ["airtel", "amanata", "moov", "nita", "zamani"],
+    "guinee bissau": ["orange"],
+  };
+  for (const [key, ops] of Object.entries(expected)) {
+    assert.deepEqual([...COUNTRY_RULES[key].mobileOperators].sort(), ops, key);
+  }
+  // Côte d'Ivoire : les quatre historiques + Djamo (canoniques, hors alias).
+  const ci = new Set(COUNTRY_RULES["cote d'ivoire"].mobileOperators);
+  for (const op of ["orange", "mtn", "moov", "wave", "djamo"]) assert.ok(ci.has(op), op);
 });

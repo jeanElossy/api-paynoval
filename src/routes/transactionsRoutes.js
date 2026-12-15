@@ -832,7 +832,8 @@ const router = express.Router();
 /* Constantes                                                                 */
 /* -------------------------------------------------------------------------- */
 
-const MOBILEMONEY_PROVIDERS = ["wave", "orange", "mtn", "moov"];
+// Opérateurs acceptés : le catalogue unique du mobile money (2026-12-15).
+const MOBILEMONEY_PROVIDERS = require("../providers/providerSelector").MOBILE_MONEY_OPERATORS;
 
 // Périmètre arrêté le 2026-09-08 : trois rails, et rien d'autre.
 // `stripe`, `bank`, `stripe2momo`, `flutterwave`, `cashin` et `cashout` en ont
