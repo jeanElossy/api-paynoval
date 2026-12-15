@@ -475,3 +475,24 @@ test("une panne de configuration ne montre au client ni la variable ni le presta
   assert.equal(body.status, 503);
   assert.equal(/monerails|MONERAILS_|mr_test/i.test(JSON.stringify(body)), false, JSON.stringify(body));
 });
+
+test("402 recipient_invalid : refus DÉFINITIF (fonds rendables), jamais une attente de liquidité", async () => {
+  const { adapter } = adapterWith({
+    createPayout: {
+      outcome: OUTCOMES.REFUSED,
+      status: 402,
+      error: { code: "recipient_invalid", requestId: "req_7" },
+    },
+  });
+  const res = await adapter.payout(payoutInput);
+  assert.equal(res.ok, false);
+  assert.equal(res.liquidityHold, undefined);
+  assert.equal(res.errorCode, "RECIPIENT_INVALID");
+  assert.equal(res.raw.providerCode, "recipient_invalid");
+
+  const { classifyResponse } = require("../../src/providers/monerails/monerailsRules");
+  assert.equal(classifyResponse({ status: 402, errorCode: "recipient_invalid" }), OUTCOMES.REFUSED);
+  assert.equal(classifyResponse({ status: 402, errorCode: "balance_insufficient" }), OUTCOMES.INSUFFICIENT_LIQUIDITY);
+  // 503 provider_insufficient_funds : issue inconnue (5xx non mémorisé), relue par la reprise.
+  assert.equal(classifyResponse({ status: 503, errorCode: "provider_insufficient_funds" }), OUTCOMES.UNCERTAIN);
+});

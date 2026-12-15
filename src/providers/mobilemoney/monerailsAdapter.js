@@ -130,8 +130,17 @@ const REMOTE_PUBLIC_CODES = Object.freeze({
   phone_invalid: "PHONE_INVALID",
   operator_unavailable: "OPERATOR_UNAVAILABLE",
   operator_not_supported: "OPERATOR_UNSUPPORTED",
+  operator_unsupported: "OPERATOR_UNSUPPORTED",
+  country_unsupported: "COUNTRY_UNSUPPORTED",
   amount_too_small: "AMOUNT_TOO_SMALL",
   amount_too_large: "AMOUNT_TOO_LARGE",
+  /**
+   * 402 `recipient_invalid` (documentation des versements, relue le
+   * 2026-12-15) : « le réseau de paiement a refusé le destinataire ». Refus
+   * DÉFINITIF — fonds rendus —, à ne pas confondre avec le 402
+   * `balance_insufficient` (attente de liquidité, `classifyResponse`).
+   */
+  recipient_invalid: "RECIPIENT_INVALID",
 });
 
 function publicRuleCode(code) {
