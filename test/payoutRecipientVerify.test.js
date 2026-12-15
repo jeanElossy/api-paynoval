@@ -160,12 +160,19 @@ test("numéro invalide ⇒ 400 RECIPIENT_PHONE_INVALID — format local refusé,
 });
 
 test("périmètre = COUNTRY_RULES : pays non desservi en mobile money ⇒ 422 DESTINATION_COUNTRY_NOT_SUPPORTED", () => {
-  // Sénégal, Mali, Burkina Faso (retirés de COUNTRY_RULES le 2026-11-10), Canada (carte seulement).
-  for (const phone of ["+221771234567", "+22370123456", "+22670123456", "+14165551234"]) {
+  // Cameroun et Ghana (hors de la zone XOF ouverte le 2026-12-15), Canada (carte seulement).
+  for (const phone of ["+237671234567", "+233201234567", "+14165551234"]) {
     const e = codeOf(() => rules.normalizeVerifyInput({ rail: "mobilemoney", provider: "orange", phone }));
     assert.equal(e?.code, "DESTINATION_COUNTRY_NOT_SUPPORTED", phone);
     assert.equal(e.status, 422);
   }
+});
+
+test("zone XOF (2026-12-15) : un numéro sénégalais est accepté pour SES opérateurs seulement", () => {
+  assert.doesNotThrow(() => rules.normalizeVerifyInput({ rail: "mobilemoney", provider: "orange", phone: "+221771234567" }));
+  assert.doesNotThrow(() => rules.normalizeVerifyInput({ rail: "mobilemoney", provider: "free", phone: "+221771234567" }));
+  const e = codeOf(() => rules.normalizeVerifyInput({ rail: "mobilemoney", provider: "mtn", phone: "+221771234567" }));
+  assert.equal(e?.code, "OPERATOR_NOT_ALLOWED_FOR_COUNTRY");
 });
 
 test("le périmètre SUIT COUNTRY_RULES : un pays ajouté ouvre ses seuls opérateurs", () => {
@@ -194,7 +201,8 @@ test("rail hors périmètre ⇒ 422 PAYOUT_RAIL_NOT_SUPPORTED ; opérateur incon
     assert.equal(e?.code, "PAYOUT_RAIL_NOT_SUPPORTED", rail);
     assert.equal(e.status, 422);
   }
-  for (const [rail, provider] of [["mobilemoney", "airtel"], ["mobilemoney", "mobilemoney"], ["card", "stripe"], ["card", "orange"]]) {
+  // « airtel » est servi depuis le 2026-12-15 (Niger) : opérateur inconnu = « mpesa ».
+  for (const [rail, provider] of [["mobilemoney", "mpesa"], ["mobilemoney", "mobilemoney"], ["card", "stripe"], ["card", "orange"]]) {
     const e = codeOf(() => rules.normalizeVerifyInput({ rail, provider, phone: "+14165551234" }));
     assert.equal(e?.code, "PAYOUT_PROVIDER_NOT_SUPPORTED", `${rail}/${provider}`);
   }
@@ -208,15 +216,16 @@ test("carte : numéro international générique (celui qui reçoit le lien), pre
 });
 
 test("un message d'erreur ne cite jamais le numéro reçu (il est journalisé par le gestionnaire)", () => {
-  const phone = "+221771234567";
+  // Cameroun : hors du périmètre (zone XOF seulement depuis le 2026-12-15).
+  const phone = "+237671234567";
   for (const body of [
     { rail: "mobilemoney", provider: "orange", phone },
-    { rail: "mobilemoney", provider: "orange", phone: "0771234567" },
+    { rail: "mobilemoney", provider: "orange", phone: "0671234567" },
     { rail: "mobilemoney", provider: "airtel", phone },
   ]) {
     const e = codeOf(() => rules.normalizeVerifyInput(body));
     assert.ok(e, "une erreur était attendue");
-    assert.doesNotMatch(e.message, /771234567/);
+    assert.doesNotMatch(e.message, /671234567/);
   }
 });
 

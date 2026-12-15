@@ -126,12 +126,18 @@ test("aucune règle mobile money pour un pays SANS opérateur", () => {
   }
 });
 
-test("seuls les quatre opérateurs intégrés apparaissent", () => {
-  const integres = new Set(["orange", "mtn", "moov", "wave"]);
+test("seuls les opérateurs du catalogue, et servis dans CE pays par COUNTRY_RULES, apparaissent", () => {
+  // Zone XOF ouverte le 2026-12-15 : catalogue unique du mobile money
+  // (`monerailsRules.MOBILE_MONEY_OPERATOR_CATALOG`), pays par pays.
+  const { MOBILE_MONEY_OPERATOR_CATALOG } = require("../../src/providers/monerails/monerailsRules");
+  const { COUNTRY_RULES, getCountryKey } = require("../../src/services/transactions/handlers/corridorValidation");
+  const integres = new Set(Object.keys(MOBILE_MONEY_OPERATOR_CATALOG));
 
-  for (const operateurs of Object.values(OPERATEURS_PAR_PAYS)) {
+  for (const [pays, operateurs] of Object.entries(OPERATEURS_PAR_PAYS)) {
+    const servis = new Set(COUNTRY_RULES[getCountryKey(pays)]?.mobileOperators || []);
     for (const o of operateurs) {
-      assert.equal(integres.has(o), true, `opérateur non intégré : ${o}`);
+      assert.equal(integres.has(o), true, `opérateur hors catalogue : ${o}`);
+      assert.equal(servis.has(o), true, `${o} n'est pas servi en ${pays} par COUNTRY_RULES`);
     }
   }
 });
@@ -201,13 +207,23 @@ test("V1: a transfer to someone is a TRANSFER, never a withdrawal", () => {
   }
 });
 
-test("V1 = deux pays (2026-11-10) : aucun barème pour un pays ou une devise retirés", () => {
+test("périmètre : comptes CI + CA, zone XOF en DESTINATION seulement — aucun barème hors périmètre", () => {
+  // V1 = deux pays de COMPTE (2026-11-10) ; zone XOF ouverte en destination le 2026-12-15.
+  const DESTINATIONS = ["SN", "BJ", "TG", "BF", "ML", "NE", "GW"];
   const grille = construireGrille();
   const touched = (r) => [r.scope.country, r.scope.fromCountry, r.scope.toCountry].filter(Boolean);
   for (const r of grille) {
-    for (const pays of touched(r)) assert.ok(["CI", "CA", "ALL"].includes(pays), `${r.code} → ${pays}`);
+    for (const pays of touched(r)) {
+      assert.ok(["CI", "CA", "ALL", ...DESTINATIONS].includes(pays), `${r.code} → ${pays}`);
+    }
     for (const cur of [r.scope.fromCurrency, r.scope.toCurrency].filter(Boolean)) {
       assert.ok(["XOF", "CAD"].includes(cur), `${r.code} → ${cur}`);
+    }
+    // Un pays de destination ne reçoit QUE des transferts : jamais de dépôt ni de
+    // retrait, jamais comme pays de départ.
+    if (DESTINATIONS.some((d) => touched(r).includes(d))) {
+      assert.equal(r.scope.txType, "TRANSFER", `${r.code} : un pays de destination ne dépose ni ne retire`);
+      assert.equal(DESTINATIONS.includes(r.scope.fromCountry), false, `${r.code} : jamais pays de départ`);
     }
   }
 });

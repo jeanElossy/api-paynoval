@@ -369,18 +369,44 @@ function toMonerailsPhone(phone, country) {
  * Opérateurs PayNoval → codes Monerails (`GET /v1/operators`). Table CLOSE : un
  * opérateur inconnu est refusé, jamais remplacé par un autre.
  */
+/**
+ * CATALOGUE DES OPÉRATEURS mobile money servis par Monerails (couverture lue le
+ * 2026-12-15, docs.monerails.com/coverage) : nom CANONIQUE PayNoval → code de
+ * l'API Monerails + nom affiché à l'utilisateur. Le pays de chaque opérateur
+ * est dans `COUNTRY_RULES` (`corridorValidation.js`). La liste
+ * `GET /v1/operators` de Monerails fait foi : un opérateur fermé chez eux
+ * refuse l'ordre (`operator_unsupported`), jamais un repli vers un autre.
+ */
+const MOBILE_MONEY_OPERATOR_CATALOG = Object.freeze({
+  orange: Object.freeze({ code: "ORANGE", name: "Orange Money" }),
+  mtn: Object.freeze({ code: "MTN", name: "MTN MoMo" }),
+  moov: Object.freeze({ code: "MOOV", name: "Moov Money" }),
+  wave: Object.freeze({ code: "WAVE", name: "Wave" }),
+  djamo: Object.freeze({ code: "DJAMO", name: "Djamo" }),
+  free: Object.freeze({ code: "FREE", name: "Mixx by Yas" }),
+  emoney: Object.freeze({ code: "EMONEY", name: "E-money" }),
+  celtiis: Object.freeze({ code: "CELTIIS", name: "Celtiis Cash" }),
+  coris: Object.freeze({ code: "CORIS", name: "Coris Money" }),
+  tmoney: Object.freeze({ code: "TMONEY", name: "Mixx by Yas" }),
+  airtel: Object.freeze({ code: "AIRTEL", name: "Airtel Money" }),
+  amanata: Object.freeze({ code: "AMANATA", name: "Amanata" }),
+  nita: Object.freeze({ code: "NITA", name: "Nita" }),
+  zamani: Object.freeze({ code: "ZAMANI", name: "Zamani Cash" }),
+});
+
 const OPERATOR_CODES = Object.freeze({
-  orange: "ORANGE",
+  ...Object.fromEntries(Object.entries(MOBILE_MONEY_OPERATOR_CATALOG).map(([k, v]) => [k, v.code])),
+  // Anciens alias, toujours acceptés.
   orange_money: "ORANGE",
   orangemoney: "ORANGE",
   orange_money_ci: "ORANGE",
-  mtn: "MTN",
   mtn_momo: "MTN",
   mtn_money: "MTN",
-  moov: "MOOV",
   moov_money: "MOOV",
   flooz: "MOOV",
-  wave: "WAVE",
+  free_money: "FREE",
+  t_money: "TMONEY",
+  airtel_money: "AIRTEL",
 });
 
 function toMonerailsOperator(operator) {
@@ -715,6 +741,7 @@ module.exports = {
   countryFromPhone,
   OPERATOR_CODES,
   toMonerailsOperator,
+  MOBILE_MONEY_OPERATOR_CATALOG,
   requirePartyName,
   toClientReference,
   idempotencyKeyFor,

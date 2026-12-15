@@ -65,18 +65,25 @@ const RAIL_ALIASES = Object.freeze({
  * `flowHelpers.normalizeProviderAlias` et `providerExecutorRegistry` : un
  * alias inconnu est REFUSÉ, jamais ramené à un opérateur par défaut.
  */
+/**
+ * Opérateurs mobile money : le CATALOGUE UNIQUE (`monerailsRules`, zone XOF du
+ * 2026-12-15) — chaque nom canonique vaut pour lui-même — plus les anciens
+ * alias. Une quatrième liste écrite en dur avait divergé du catalogue.
+ */
 const MOBILE_MONEY_OPERATOR_ALIASES = Object.freeze({
-  orange: "orange",
+  ...Object.fromEntries(
+    Object.keys(require("../../providers/monerails/monerailsRules").MOBILE_MONEY_OPERATOR_CATALOG).map((k) => [k, k])
+  ),
   orange_money: "orange",
   orange_money_ci: "orange",
   orangemoney: "orange",
-  mtn: "mtn",
   mtn_momo: "mtn",
   mtn_money: "mtn",
-  moov: "moov",
   moov_money: "moov",
   flooz: "moov",
-  wave: "wave",
+  free_money: "free",
+  t_money: "tmoney",
+  airtel_money: "airtel",
 });
 
 const CARD_PROVIDER_ALIASES = Object.freeze({

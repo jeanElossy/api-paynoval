@@ -59,6 +59,14 @@
  */
 const MARCHES = Object.freeze([
   { pays: "CI", devise: "XOF", zone: "UEMOA", nom: "Côte d'Ivoire", compte: true, carte: false, reception: ["mobilemoney"] },
+  // Zone XOF en DESTINATION (2026-12-15) : on y reçoit par mobile money, aucun compte.
+  { pays: "SN", devise: "XOF", zone: "UEMOA", nom: "Sénégal", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "BJ", devise: "XOF", zone: "UEMOA", nom: "Bénin", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "TG", devise: "XOF", zone: "UEMOA", nom: "Togo", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "BF", devise: "XOF", zone: "UEMOA", nom: "Burkina Faso", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "ML", devise: "XOF", zone: "UEMOA", nom: "Mali", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "NE", devise: "XOF", zone: "UEMOA", nom: "Niger", compte: false, carte: false, reception: ["mobilemoney"] },
+  { pays: "GW", devise: "XOF", zone: "UEMOA", nom: "Guinée-Bissau", compte: false, carte: false, reception: ["mobilemoney"] },
   { pays: "CA", devise: "CAD", zone: "AMNORD", nom: "Canada", compte: true, reception: ["card"] },
 ]);
 
@@ -69,7 +77,15 @@ const MARCHES = Object.freeze([
  * intégrés figurent ici (`RAILS` de `models/Transaction.js`).
  */
 const OPERATEURS_PAR_PAYS = Object.freeze({
-  CI: ["orange", "mtn", "moov", "wave"],
+  CI: ["orange", "mtn", "moov", "wave", "djamo"],
+  // Zone XOF en destination (2026-12-15), même liste que `COUNTRY_RULES`.
+  SN: ["orange", "wave", "free", "emoney"],
+  BJ: ["mtn", "moov", "celtiis", "coris"],
+  TG: ["tmoney", "moov"],
+  BF: ["orange", "moov", "wave"],
+  ML: ["orange", "moov"],
+  NE: ["airtel", "moov", "amanata", "nita", "zamani"],
+  GW: ["orange"],
   CA: [],
 });
 

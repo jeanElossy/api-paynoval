@@ -59,6 +59,7 @@ const CARD = "card";
 
 const COUNTRY_RULES = {
   "cote d'ivoire": {
+    iso: "CI",
     region: "africa",
     accountOpening: true,
     // Aucune carte en Afrique en V1 (pas de partenaire carte africain).
@@ -88,9 +89,145 @@ const COUNTRY_RULES = {
       "moov_money",
       "flooz",
       "wave",
+      "djamo",
     ],
   },
+  /**
+   * ZONE XOF EN DESTINATION (2026-12-15, décision du 2026-12-14) : on peut y
+   * ENVOYER vers un mobile money (versement Monerails), on n'y ouvre aucun
+   * compte, on n'y dépose ni ne retire (`accountOpening: false`, rails de
+   * dépôt et de retrait vides). Opérateurs : couverture Monerails lue le
+   * 2026-12-15 (`GET /v1/operators` fait foi). Tarification : un prix
+   * approuvé est exigé par corridor (`services/pricing/corridorGrid.js`).
+   */
+  // Sénégal
+  "senegal": {
+    iso: "SN",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "senegal",
+      "sénégal",
+      "sn",
+      "sen",
+    ],
+    currency: "XOF",
+    callingCodes: ["221"],
+    mobileOperators: ["orange", "wave", "free", "emoney"],
+  },
+  // Bénin
+  "benin": {
+    iso: "BJ",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "benin",
+      "bénin",
+      "bj",
+      "ben",
+    ],
+    currency: "XOF",
+    callingCodes: ["229"],
+    mobileOperators: ["mtn", "moov", "celtiis", "coris"],
+  },
+  // Togo
+  "togo": {
+    iso: "TG",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "togo",
+      "tg",
+      "tgo",
+    ],
+    currency: "XOF",
+    callingCodes: ["228"],
+    mobileOperators: ["tmoney", "moov"],
+  },
+  // Burkina Faso
+  "burkina faso": {
+    iso: "BF",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "burkina faso",
+      "burkina",
+      "bf",
+      "bfa",
+    ],
+    currency: "XOF",
+    callingCodes: ["226"],
+    mobileOperators: ["orange", "moov", "wave"],
+  },
+  // Mali
+  "mali": {
+    iso: "ML",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "mali",
+      "ml",
+      "mli",
+    ],
+    currency: "XOF",
+    callingCodes: ["223"],
+    mobileOperators: ["orange", "moov"],
+  },
+  // Niger
+  "niger": {
+    iso: "NE",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "niger",
+      "ne",
+      "ner",
+    ],
+    currency: "XOF",
+    callingCodes: ["227"],
+    mobileOperators: ["airtel", "moov", "amanata", "nita", "zamani"],
+  },
+  // Guinée-Bissau
+  "guinee bissau": {
+    iso: "GW",
+    region: "africa",
+    accountOpening: false,
+    transferPayoutRails: [MOBILE_MONEY],
+    depositRails: [],
+    withdrawRails: [],
+    aliases: [
+      "guinee bissau",
+      "guinée-bissau",
+      "guinee-bissau",
+      "guinea bissau",
+      "guinea-bissau",
+      "gw",
+      "gnb",
+    ],
+    currency: "XOF",
+    callingCodes: ["245"],
+    mobileOperators: ["orange"],
+  },
   canada: {
+    iso: "CA",
     region: "america",
     accountOpening: true,
     transferPayoutRails: [CARD],
@@ -201,8 +338,16 @@ function assertCountryCapability({ country, capability, rail, code, message }) {
 }
 
 /** "africa" | "europe" | "america" — null for a country PayNoval does not serve. */
+/**
+ * Région d'un pays de COMPTE — c'est elle qui décide de ce qu'un client peut
+ * faire (dépôt, retrait, carte, paiement d'invité). Un pays de DESTINATION
+ * seulement (`accountOpening: false`, zone XOF du 2026-12-15) n'en a pas : on y
+ * reçoit un transfert, rien d'autre — sa capacité est `transferPayoutRails`.
+ */
 function getCountryRegion(country) {
-  return getCountryRule(country)?.region || null;
+  const rule = getCountryRule(country);
+  if (!rule || rule.accountOpening === false) return null;
+  return rule.region || null;
 }
 
 function getCurrencyByCountry(country) {
@@ -514,10 +659,18 @@ function detectCountryFromPhone(phone, selectedCountry = "") {
 
   if (!digits) return "";
 
-  if (digits.startsWith("00225") || digits.startsWith("225")) return "cote d'ivoire";
-  if (digits.startsWith("00226") || digits.startsWith("226")) return "burkina faso";
-  if (digits.startsWith("00223") || digits.startsWith("223")) return "mali";
-  if (digits.startsWith("00221") || digits.startsWith("221")) return "senegal";
+  /**
+   * Indicatifs des pays servis, LUS dans `COUNTRY_RULES` (2026-12-15) : la liste
+   * écrite en dur oubliait le Bénin, le Togo, le Niger et la Guinée-Bissau ; un
+   * pays ajouté à la table est désormais reconnu ici sans autre modification.
+   * L'Amérique du Nord (« 1 ») reste traitée plus bas.
+   */
+  for (const [key, rule] of Object.entries(COUNTRY_RULES)) {
+    for (const code of rule.callingCodes || []) {
+      if (code === "1") continue;
+      if (digits.startsWith(`00${code}`) || digits.startsWith(code)) return key;
+    }
+  }
   if (digits.startsWith("00237") || digits.startsWith("237")) return "cameroun";
 
   if (digits.startsWith("0033") || digits.startsWith("33")) return "france";

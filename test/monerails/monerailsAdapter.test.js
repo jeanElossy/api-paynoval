@@ -429,7 +429,7 @@ test("l'utilisateur voit son opérateur, jamais « Monerails » (codes et messag
   const cases = [
     adapterWith({}).adapter.payout({ ...payoutInput, amount: 1.5 }),
     adapterWith({}).adapter.payout({ ...payoutInput, country: "Atlantide" }),
-    adapterWith({}).adapter.payout({ ...payoutInput, operator: "djamo" }),
+    adapterWith({}).adapter.payout({ ...payoutInput, operator: "mpesa" }),
     adapterWith({
       createPayout: { outcome: OUTCOMES.REFUSED, status: 400, error: { code: "phone_invalid" } },
     }).adapter.payout(payoutInput),

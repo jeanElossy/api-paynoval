@@ -48,7 +48,11 @@ function norm(v) {
  * jamais confié à Monerails « au cas où ». La simulation suit le même
  * aiguillage (voir `getProviderAdapter`).
  */
-const MOBILE_MONEY_OPERATORS = Object.freeze(["orange", "mtn", "moov", "wave"]);
+// Catalogue unique (`monerailsRules.MOBILE_MONEY_OPERATOR_CATALOG`) : zone XOF
+// ouverte le 2026-12-15 (Mixx, Celtiis, Coris, Airtel, Djamo…).
+const MOBILE_MONEY_OPERATORS = Object.freeze(
+  Object.keys(require("./monerails/monerailsRules").MOBILE_MONEY_OPERATOR_CATALOG)
+);
 
 function getMobileMoneyAdapter(provider) {
   const name = norm(provider);

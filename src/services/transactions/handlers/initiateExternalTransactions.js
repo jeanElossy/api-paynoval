@@ -58,6 +58,8 @@ const {
 } = require("./flowHelpers");
 
 const {
+  COUNTRY_RULES,
+  getCountryKey,
   normalizeCurrency,
   validateOutboundExternalCorridor,
   validateInboundExternalCorridor,
@@ -742,10 +744,9 @@ async function initiateOutboundExternal(req, res, next) {
       const rawPhone = isCardPayout
         ? body.recipientPhone || body.recipientInfo?.phone || body.beneficiary?.phoneNumber
         : externalRecipientMeta.phoneNumber;
-      // Mobile money V1 = Côte d'Ivoire seulement (décision du 2026-12-13,
-      // `COUNTRY_RULES`) : aucun indicatif d'un autre pays n'est supposé.
-      const ISO_BY_KEY = { "cote d'ivoire": "CI" };
-      const iso = ISO_BY_KEY[String(corridorLock.lockedTargetCountry || "").toLowerCase()] || "";
+      // Indicatif du pays de DESTINATION, lu dans `COUNTRY_RULES` (code ISO de
+      // chaque pays, zone XOF ouverte le 2026-12-15) : aucun indicatif supposé.
+      const iso = COUNTRY_RULES[getCountryKey(corridorLock.lockedTargetCountry)]?.iso || "";
 
       // Mobile money : la table des pays (bornes de longueur, 10 chiffres en
       // Côte d'Ivoire) fait foi, au format local comme international. Le

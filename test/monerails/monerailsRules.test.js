@@ -106,7 +106,17 @@ test("opérateur : table close, alias reconnus, inconnu refusé", () => {
   assert.equal(R.toMonerailsOperator("mtn_momo"), "MTN");
   assert.equal(R.toMonerailsOperator("flooz"), "MOOV");
   assert.equal(R.toMonerailsOperator("wave"), "WAVE");
-  assert.throws(() => R.toMonerailsOperator("djamo"), { code: "MONERAILS_OPERATOR_UNSUPPORTED" });
+  // Zone XOF (2026-12-15) : codes de l'API Monerails, couverture lue ce jour-là.
+  assert.equal(R.toMonerailsOperator("free"), "FREE");
+  assert.equal(R.toMonerailsOperator("tmoney"), "TMONEY");
+  assert.equal(R.toMonerailsOperator("celtiis"), "CELTIIS");
+  assert.equal(R.toMonerailsOperator("airtel"), "AIRTEL");
+  assert.equal(R.toMonerailsOperator("djamo"), "DJAMO");
+  assert.deepEqual(Object.keys(R.MOBILE_MONEY_OPERATOR_CATALOG).sort(), [
+    "airtel", "amanata", "celtiis", "coris", "djamo", "emoney", "free",
+    "moov", "mtn", "nita", "orange", "tmoney", "wave", "zamani",
+  ]);
+  assert.throws(() => R.toMonerailsOperator("mpesa"), { code: "MONERAILS_OPERATOR_UNSUPPORTED" });
   assert.throws(() => R.toMonerailsOperator(""), { code: "MONERAILS_OPERATOR_UNSUPPORTED" });
 });
 
