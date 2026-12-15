@@ -134,6 +134,14 @@ const WORKERS = Object.freeze({
    * boucle dont l'arrêt a une conséquence**.
    */
   REFERRAL_LOCK_REAPER: "referral-lock-reaper",
+
+  /**
+   * `services/monerails/monerailsSync.js` (2026-12-14) — reprend les ordres
+   * Monerails sans issue connue, les attentes de liquidité et les ordres sans
+   * rappel final. S'il s'arrête, ces transactions restent « en cours », fonds
+   * réservés, sans que rien d'autre ne le dise.
+   */
+  MONERAILS_SYNC: "monerails-sync",
 });
 
 const KNOWN_WORKERS = Object.freeze(Object.values(WORKERS));

@@ -7,9 +7,10 @@
  *
  * UN adaptateur pour TOUS les opérateurs : l'opérateur choisi par le client
  * (Orange, MTN, Moov, Wave) devient un champ de l'ordre, plus un aiguillage.
- * Décision de l'utilisateur du 2026-12-14 (« je valide tout ») ; les quatre
- * adaptateurs par opérateur restent servis à la SIMULATION et au mode
- * `MOBILE_MONEY_PSP=legacy` (`providers/providerSelector.js`).
+ * Décision de l'utilisateur du 2026-12-14 : Monerails est l'UNIQUE exécutant du
+ * mobile money réel — PayNoval n'a aucun contrat direct avec un opérateur, et
+ * les anciens adaptateurs par opérateur ont été supprimés. La simulation
+ * emprunte le nom et les statuts de cet adaptateur (`providers/providerSelector.js`).
  *
  * Même contrat que les autres adaptateurs mobile money :
  *   provider, payout, collect, parseWebhook, mapStatus, lookupAccountName
@@ -603,12 +604,14 @@ function createMonerailsAdapter(overrides = {}) {
   };
 }
 
-// Instance du service, GELÉE après l'ajout des outils de test : aucun appelant
-// ne peut remplacer une méthode de l'adaptateur réel.
-module.exports = Object.freeze(
-  Object.assign(createMonerailsAdapter(), {
-    createMonerailsAdapter,
-    SETTLEMENT_EVENTS,
-    pickObjectFields,
-  })
-);
+// Instance du service, GELÉE : aucun appelant ne peut remplacer une méthode de
+// l'adaptateur réel. Ses clés ÉNUMÉRABLES sont l'interface d'adaptateur, que
+// l'adaptateur de simulation doit reproduire (test de parité) ; la fabrique et
+// les outils de test sont posés NON énumérables, hors de cette interface.
+const instance = createMonerailsAdapter();
+Object.defineProperties(instance, {
+  createMonerailsAdapter: { value: createMonerailsAdapter, enumerable: false },
+  SETTLEMENT_EVENTS: { value: SETTLEMENT_EVENTS, enumerable: false },
+  pickObjectFields: { value: pickObjectFields, enumerable: false },
+});
+module.exports = Object.freeze(instance);

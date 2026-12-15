@@ -134,6 +134,7 @@ const {
 const {
   startSettlementReplayWorker,
 } = require("./services/settlement/settlementReplay");
+const { startMonerailsSyncWorker } = require("./services/monerails/monerailsSync");
 const {
   checkCriticalIndexes,
   formatCriticalIndexesReport,
@@ -1052,6 +1053,7 @@ let autoCancelWorker = null;
 let sandboxSettlementWorker = null;
 let reconciliationWorker = null;
 let settlementReplayWorker = null;
+let monerailsSyncWorker = null;
 let referralOutboxWorker = null;
 let eventRelay = null;
 let busHealthMonitor = null;
@@ -1560,18 +1562,15 @@ async function bootstrap() {
 
     try {
       /**
-       * Règle B.6 : la vérification du nom du titulaire (2026-12-12) est
-       * INACTIVE tant qu'aucun opérateur n'est contracté. On le dit, avec sa
-       * conséquence pour l'expéditeur — et une activation incomplète aussi.
+       * Règle B.6 : la vérification du nom du titulaire (2026-12-12). Le mobile
+       * money réel passe par Monerails (2026-12-14), qui ne l'offre pas : on le
+       * dit, avec sa conséquence pour l'expéditeur.
        */
-      const {
-        describeNameLookupReadiness,
-        formatNameLookupReadiness,
-      } = require("./providers/mobilemoney/accountNameLookup");
-      for (const line of formatNameLookupReadiness(describeNameLookupReadiness(process.env))) {
-        if (line.includes("⚠️")) logger.warn(line);
-        else logger.info(line);
-      }
+      logger.info(
+        "[name-lookup] nom du titulaire NON vérifiable en réel (Monerails ne l'offre pas) — " +
+          "CONSÉQUENCE : l'envoi vers un tiers continue par le lien de réclamation (code SMS + " +
+          "question de sécurité) ; la simulation rend un nom fictif selon son scénario."
+      );
       // Tickets de vérification (2026-12-13) : actifs, ou leur absence et sa conséquence.
       const ticketLine = require("./services/payoutRecipients/verificationTicket").describeTicketReadiness();
       if (ticketLine.includes("⚠️")) logger.warn(ticketLine);
@@ -1990,6 +1989,18 @@ async function bootstrap() {
      */
     settlementReplayWorker = startSettlementReplayWorker();
 
+    /**
+     * REPRISE DES ORDRES MONERAILS (2026-12-14) — `services/monerails/monerailsSync.js`.
+     * Active dès que Monerails exécute le mobile money et que son API est prête ;
+     * le démarrage dit sinon pourquoi elle ne tourne pas, et la conséquence.
+     * Interrupteur : `MONERAILS_SYNC_WORKER=false`.
+     */
+    try {
+      monerailsSyncWorker = startMonerailsSyncWorker();
+    } catch (err) {
+      logger.error(`❌ Reprise Monerails non démarrée : ${err?.message || err}`);
+    }
+
     app.use((_req, res) =>
       res.status(404).json({
         success: false,
@@ -2082,6 +2093,7 @@ const graceful = async (signal) => {
     try {
       reconciliationWorker?.stop?.();
       settlementReplayWorker?.stop?.();
+      monerailsSyncWorker?.stop?.();
     } catch (err) {
       logger.warn("Erreur arrêt worker de réconciliation", {
         message: err?.message || err,

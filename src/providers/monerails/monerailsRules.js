@@ -252,6 +252,22 @@ const CALLING_CODE_BY_COUNTRY = Object.freeze({
 });
 
 /**
+ * Pays d'un numéro INTERNATIONAL complet, lu sur son indicatif. Les 22
+ * indicatifs servis ont tous trois chiffres et sont distincts : la lecture est
+ * déterministe, rien n'est deviné. Numéro illisible ou indicatif non servi ⇒
+ * `null` (l'appelant refuse, il ne choisit pas un pays à la place du client).
+ */
+const COUNTRY_BY_CALLING_CODE = Object.freeze(
+  Object.fromEntries(Object.entries(CALLING_CODE_BY_COUNTRY).map(([iso, code]) => [code, iso]))
+);
+
+function countryFromPhone(phone) {
+  const raw = String(phone ?? "").trim().replace(/[\s().-]/g, "");
+  if (!/^\+?[1-9]\d{7,14}$/.test(raw)) return null;
+  return COUNTRY_BY_CALLING_CODE[raw.replace(/^\+/, "").slice(0, 3)] || null;
+}
+
+/**
  * Noms usuels (français et anglais, sans accents) des 22 marchés → ISO-2. Une
  * transaction peut porter le NOM du pays (`countrySource` / `countryDest`) ; un
  * nom absent de la table est refusé, jamais deviné.
@@ -696,6 +712,7 @@ module.exports = {
   COUNTRY_NAME_TO_ISO,
   normalizeCountry,
   toMonerailsPhone,
+  countryFromPhone,
   OPERATOR_CODES,
   toMonerailsOperator,
   requirePartyName,

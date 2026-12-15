@@ -304,6 +304,9 @@ test("chaque nom du catalogue est réellement employé par un worker", () => {
      * l'arrêt a une conséquence**.
      */
     [WORKERS.REFERRAL_LOCK_REAPER]: "services/referral/referralOutboxWorker.js",
+
+    /** Reprise des ordres Monerails (2026-12-14). */
+    [WORKERS.MONERAILS_SYNC]: "services/monerails/monerailsSync.js",
   };
 
   assert.deepEqual(

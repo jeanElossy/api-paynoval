@@ -35,6 +35,7 @@
  */
 
 const { computeRefundAmounts, buildCagnotteGuestRefundLots } = require("../ledger/cagnotteLegs");
+const { countryFromPhone } = require("../../providers/monerails/monerailsRules");
 
 const STATUS = Object.freeze({
   PENDING: "payout_pending",
@@ -143,7 +144,8 @@ function buildPayoutPayload(refund, phone) {
     amount: refund.refundSource.amount,
     currency: refund.refundSource.currency,
     phone,
-    recipient: { phone, name: null },
+    recipient: { phone, name: refund.payout?.recipientName || null },
+    country: refund.payout?.country || null,
     operator: refund.payout.provider,
     description: "Remboursement de participation à une cagnotte PayNoval",
     metadata: {
@@ -184,6 +186,36 @@ async function submitPayout(refund, phone, deps) {
   } catch (err) {
     const updated = await repo.setStatus(refund._id, RESUBMITTABLE, STATUS.UNCERTAIN, {
       "payout.lastError": { code: "PAYOUT_CALL_FAILED", message: str(err?.message).slice(0, 300) || null },
+    });
+    return { refund: updated || refund, outcome: "UNCERTAIN" };
+  }
+
+  /**
+   * Solde du partenaire insuffisant (2026-12-14) : RIEN n'est parti. Un
+   * remboursement est une action ponctuelle de l'équipe, pas une file d'attente :
+   * le coffre est recrédité tout de suite et l'équipe réessaiera.
+   */
+  if (result?.liquidityHold === true) {
+    await compensate(
+      refund,
+      { code: "PAYOUT_LIQUIDITY_UNAVAILABLE", message: "Versement momentanément impossible chez l'opérateur." },
+      deps
+    );
+    throw guestRefundError(
+      503,
+      "PAYOUT_LIQUIDITY_UNAVAILABLE",
+      "Versement momentanément impossible : le coffre est recrédité, rien n'a été remboursé. Réessayez plus tard."
+    );
+  }
+
+  /**
+   * Issue INCONNUE (délai, réseau, panne) : le versement est peut-être parti.
+   * Rien n'est contre-passé ; le remboursement reste resoumettable avec la MÊME
+   * référence (même clé d'idempotence chez l'opérateur), comme une exception.
+   */
+  if (result?.uncertain === true) {
+    const updated = await repo.setStatus(refund._id, RESUBMITTABLE, STATUS.UNCERTAIN, {
+      "payout.lastError": { code: "PAYOUT_OUTCOME_UNKNOWN", message: "Issue du versement inconnue." },
     });
     return { refund: updated || refund, outcome: "UNCERTAIN" };
   }
@@ -343,6 +375,8 @@ async function initiateGuestRefund(input, deps) {
       rail: original.rail,
       provider: original.provider,
       phoneLast4: phoneLast4(phone),
+      recipientName: str(intent.payerDisplayName).slice(0, 80) || null,
+      country: countryFromPhone(phone),
       attempts: 0,
     },
     meta: { settlementKind: "cagnotte_guest_refund" },
@@ -366,6 +400,18 @@ async function handleGuestRefundWebhook(payload, deps) {
 
   const refund = await deps.repo.findRefundForWebhook({ reference, providerReference });
   if (!refund) return null;
+
+  // Montant relu chez le prestataire (`amountVerified`) : il doit être EXACTEMENT
+  // celui du versement envoyé, sinon rien n'est ni acquis ni contre-passé.
+  if (payload?.amountVerified === true) {
+    const sent = Number(refund.refundSource?.amount);
+    const announced = Number(payload.amount);
+    const sameCurrency =
+      str(payload.currency).toUpperCase() === str(refund.refundSource?.currency).toUpperCase();
+    if (!Number.isFinite(announced) || announced !== sent || !sameCurrency) {
+      throw guestRefundError(409, "SETTLEMENT_AMOUNT_MISMATCH", "Rappel incohérent avec le remboursement.");
+    }
+  }
 
   const outcome = payoutOutcome(payload?.providerStatus || payload?.status);
 

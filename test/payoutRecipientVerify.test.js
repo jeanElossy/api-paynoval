@@ -26,7 +26,6 @@ const { MemoryStore } = require("express-rate-limit");
 
 const rules = require("../src/services/payoutRecipients/recipientNameRules");
 const { verifyPayoutRecipient } = require("../src/services/payoutRecipients/recipientVerificationService");
-const lookupMod = require("../src/providers/mobilemoney/accountNameLookup");
 const scenario = require("../src/providers/sandbox/sandboxScenario");
 const { makeSandboxAdapter } = require("../src/providers/sandbox/sandboxAdapters");
 const selector = require("../src/providers/providerSelector");
@@ -42,12 +41,8 @@ const SRC = path.join(__dirname, "..", "src");
 const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-const REAL_MM = {
-  orange: require("../src/providers/mobilemoney/orangeAdapter"),
-  mtn: require("../src/providers/mobilemoney/mtnAdapter"),
-  moov: require("../src/providers/mobilemoney/moovAdapter"),
-  wave: require("../src/providers/mobilemoney/waveAdapter"),
-};
+// Seul exécutant du mobile money réel depuis le 2026-12-14.
+const MONERAILS = require("../src/providers/mobilemoney/monerailsAdapter");
 const VISA = require("../src/providers/card/visaDirectAdapter");
 
 function silentLogger() {
@@ -257,115 +252,33 @@ test("verdict : introuvable, indisponible, issue inconnue", () => {
 });
 
 /* ========================================================================== */
-/* 4. Adaptateurs réels — inactifs tant que l'opérateur n'est pas contracté    */
+/* 4. Réel — Monerails n'offre pas la vérification du nom (2026-12-14)          */
 /* ========================================================================== */
 
-test("chaque adaptateur (mobile money ET carte) expose la capacité lookupAccountName", () => {
-  for (const [name, adapter] of Object.entries({ ...REAL_MM, visa_direct: VISA })) {
+test("chaque adaptateur réel (mobile money ET carte) expose la capacité lookupAccountName", () => {
+  for (const [name, adapter] of Object.entries({ monerails: MONERAILS, visa_direct: VISA })) {
     assert.equal(typeof adapter.lookupAccountName, "function", name);
   }
 });
 
-test("production aujourd'hui : aucun opérateur contracté ⇒ { supported: false } partout, sans appel réseau", async () => {
-  for (const prefix of Object.values(lookupMod.MOBILE_MONEY_LOOKUP_PREFIXES)) {
-    assert.equal(process.env[`${prefix}_NAME_LOOKUP_ENABLED`], undefined, `${prefix} : précondition du test`);
-  }
-  for (const [name, adapter] of Object.entries(REAL_MM)) {
-    assert.deepEqual(await adapter.lookupAccountName({ phoneE164: "+2250700495952" }), { supported: false }, name);
-  }
+test("réel : capacité ABSENTE ⇒ { supported: false }, sans aucun appel réseau", async () => {
+  // Monerails exécute tout le mobile money réel et n'offre pas ce service ;
+  // la carte non plus. La réponse est « non vérifiable », jamais un nom.
+  assert.deepEqual(await MONERAILS.lookupAccountName({ phoneE164: "+2250700495952" }), { supported: false });
   assert.deepEqual(await VISA.lookupAccountName({ phoneE164: "+14165551234" }), { supported: false });
 });
 
-function fakeHttp(responder) {
-  const calls = [];
-  const http = async (opts) => {
-    calls.push(opts);
-    return responder(opts);
-  };
-  return { http, calls };
-}
-
-const FULL_ENV = Object.freeze({
-  ORANGE_NAME_LOOKUP_ENABLED: "true",
-  ORANGE_BASE_URL: "https://op.example/api/",
-  ORANGE_API_KEY: "key-not-a-real-secret",
-  ORANGE_NAME_LOOKUP_PATH: "/accountholder/{msisdn}/basicuserinfo",
-});
-
-function lookupWith(env, responder, logger = silentLogger()) {
-  const { http, calls } = fakeHttp(responder);
-  const fn = lookupMod.createAccountNameLookup({ provider: "orange", envPrefix: "ORANGE", getEnv: () => env, http, logger });
-  return { fn, calls, logger };
-}
-
-test("accès opérateur complets mais activation NON déclarée ⇒ inactif : seule la décision explicite ouvre", async () => {
-  const { ORANGE_NAME_LOOKUP_ENABLED, ...withoutFlag } = FULL_ENV;
-  assert.equal(ORANGE_NAME_LOOKUP_ENABLED, "true");
-  for (const env of [withoutFlag, { ...withoutFlag, ORANGE_NAME_LOOKUP_ENABLED: "false" }, { ...withoutFlag, ORANGE_NAME_LOOKUP_ENABLED: "oui" }]) {
-    const { fn, calls } = lookupWith(env, () => ({ status: 200, data: { firstName: "Awa", lastName: "Koné" } }));
-    assert.deepEqual(await fn({ phoneE164: "+2250700495952" }), { supported: false });
-    assert.equal(calls.length, 0);
+test("réel : un compte live, quel que soit l'opérateur, n'obtient jamais un nom", async () => {
+  for (const provider of ["orange", "mtn", "moov", "wave"]) {
+    const res = await selector.lookupAccountName({
+      rail: "mobilemoney",
+      provider,
+      mode: "live",
+      phoneE164: "+2250700495952",
+      appEnv: "staging",
+    });
+    assert.deepEqual(res, { supported: false }, provider);
   }
-});
-
-test("mode simulé d'un VRAI adaptateur (<OPÉRATEUR>_MOCK) : jamais de faux nom pour un compte réel", async () => {
-  const { fn, calls } = lookupWith({ ...FULL_ENV, ORANGE_MOCK: "true" }, () => ({ status: 200, data: { firstName: "Faux" } }));
-  assert.deepEqual(await fn({ phoneE164: "+2250700495952" }), { supported: false });
-  assert.equal(calls.length, 0);
-});
-
-test("activation incomplète : capacité inactive, et le démarrage nomme les variables manquantes (sans valeur)", async () => {
-  const env = { ORANGE_NAME_LOOKUP_ENABLED: "true", ORANGE_BASE_URL: "https://op.example", ORANGE_API_KEY: "s3cr3t-value" };
-  const { fn, calls } = lookupWith(env, () => ({ status: 200, data: {} }));
-  assert.deepEqual(await fn({ phoneE164: "+2250700495952" }), { supported: false });
-  assert.equal(calls.length, 0);
-
-  const lines = lookupMod.formatNameLookupReadiness(lookupMod.describeNameLookupReadiness(env));
-  const text = lines.join("\n");
-  assert.match(text, /AUCUN opérateur actif/);
-  assert.match(text, /CONSÉQUENCE/);
-  assert.match(text, /ORANGE_NAME_LOOKUP_PATH/);
-  assert.doesNotMatch(text, /s3cr3t-value/);
-});
-
-test("appel réel configuré : forme de l'appel (msisdn sans « + », jeton porteur, délai, statut non levé)", async () => {
-  const { fn, calls } = lookupWith(FULL_ENV, () => ({ status: 200, data: { given_name: "Awa", family_name: "Koné" } }));
-  const out = await fn({ phoneE164: "+2250700495952" });
-
-  assert.deepEqual(out, { supported: true, outcome: "FOUND", holder: { firstName: "Awa", lastName: "Koné", fullName: "" } });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "get");
-  assert.equal(calls[0].url, "https://op.example/api/accountholder/2250700495952/basicuserinfo");
-  assert.equal(calls[0].headers.Authorization, "Bearer key-not-a-real-secret");
-  assert.equal(calls[0].timeout, lookupMod.DEFAULT_TIMEOUT_MS);
-  assert.equal(calls[0].validateStatus(500), true);
-});
-
-test("appel réel : 404 ou « pas de titulaire » ⇒ NOT_FOUND ; panne ou réponse vide ⇒ UNAVAILABLE", async () => {
-  const cases = [
-    [() => ({ status: 404, data: {} }), "NOT_FOUND"],
-    [() => ({ status: 200, data: { found: false } }), "NOT_FOUND"],
-    [() => ({ status: 200, data: { status: "ACCOUNT_NOT_FOUND" } }), "NOT_FOUND"],
-    [() => ({ status: 200, data: {} }), "UNAVAILABLE"],
-    [() => ({ status: 503, data: { message: "down" } }), "UNAVAILABLE"],
-    [() => ({ status: 401, data: {} }), "UNAVAILABLE"],
-    [() => { throw Object.assign(new Error("timeout of 5000ms"), { code: "ECONNABORTED" }); }, "UNAVAILABLE"],
-  ];
-  for (const [responder, expected] of cases) {
-    const { fn } = lookupWith(FULL_ENV, responder);
-    const out = await fn({ phoneE164: "+2250700495952" });
-    assert.equal(out.supported, true);
-    assert.equal(out.outcome, expected);
-    assert.equal(out.holder, undefined);
-  }
-});
-
-test("appel réel en échec : le journal porte l'opérateur et un code, jamais le numéro", async () => {
-  const { fn, logger } = lookupWith(FULL_ENV, () => ({ status: 503, data: {} }));
-  await fn({ phoneE164: "+2250700495952" });
-  assert.equal(logger.calls.warn.length, 1);
-  assert.deepEqual(Object.keys(logger.calls.warn[0].meta).sort(), ["errorCode", "provider"]);
-  assert.doesNotMatch(JSON.stringify(logger.calls.warn), /0700495952/);
 });
 
 /* ========================================================================== */
@@ -418,7 +331,7 @@ function sandboxDeps(scenarioValue) {
 
 test("adaptateur de simulation : nom fictif, scénario lu SANS être consommé", async () => {
   const { deps, peeked } = sandboxDeps(scenario.DEFAULT_SCENARIO);
-  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: REAL_MM.orange, deps });
+  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: MONERAILS, deps });
   const out = await sbx.lookupAccountName({ phoneE164: "+2250700495952", userId: "u1", mode: "sandbox" });
 
   assert.equal(out.supported, true);
@@ -431,7 +344,7 @@ test("adaptateur de simulation : nom fictif, scénario lu SANS être consommé",
 test("adaptateur de simulation : scénarios « introuvable » et « service indisponible »", async () => {
   for (const [outcome, expected] of [["invalid_destination", "NOT_FOUND"], ["timeout", "UNAVAILABLE"]]) {
     const { deps } = sandboxDeps({ outcome, confirmationDelaySeconds: 3, applyTo: "next" });
-    const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: REAL_MM.mtn, deps });
+    const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: MONERAILS, deps });
     const out = await sbx.lookupAccountName({ phoneE164: "+2250500000000", userId: "u1", mode: "sandbox" });
     assert.deepEqual(out, { supported: true, outcome: expected });
   }
@@ -439,7 +352,7 @@ test("adaptateur de simulation : scénarios « introuvable » et « service indi
 
 test("adaptateur de simulation : refuse un compte live ; carte non vérifiable", async () => {
   const { deps } = sandboxDeps(scenario.DEFAULT_SCENARIO);
-  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: REAL_MM.wave, deps });
+  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: MONERAILS, deps });
   await assert.rejects(() => sbx.lookupAccountName({ phoneE164: "+2250700495952", userId: "u1", mode: "live" }), {
     code: "MODE_MISMATCH",
   });
@@ -466,7 +379,7 @@ test("sélecteur : mode absent ⇒ MODE_REQUIRED, jamais « live » par défaut"
 test("sélecteur : un compte de simulation n'atteint jamais l'opérateur réel", () => {
   const adapter = selector.getProviderAdapter({ rail: "mobilemoney", provider: "orange", mode: "sandbox", appEnv: "development" });
   assert.equal(adapter.sandbox, true);
-  assert.notEqual(adapter.lookupAccountName, REAL_MM.orange.lookupAccountName);
+  assert.notEqual(adapter.lookupAccountName, MONERAILS.lookupAccountName);
 });
 
 test("sélecteur : compte live → adaptateur réel (inactif aujourd'hui) ; refusé dans l'environnement de simulation", async () => {
@@ -735,7 +648,6 @@ test("aucun argent ne bouge : ni grand livre, ni transaction, ni modèle dans ce
     "services/payoutRecipients/recipientVerificationService.js",
     "controllers/payoutRecipientsController.js",
     "routes/payoutRecipientsRoutes.js",
-    "providers/mobilemoney/accountNameLookup.js",
   ]) {
     const src = stripComments(read(rel));
     assert.doesNotMatch(src, /ledgerService|TxWalletBalance|LedgerEntry|require\([^)]*models\/|shared\/runtime|TransferClaim/, rel);

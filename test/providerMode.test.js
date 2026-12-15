@@ -172,11 +172,16 @@ test("les CINQ prestataires sont inventoriés — ni bancaire, ni Stripe", () =>
     );
   }
 
-  // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
-  const report = describeProviderRails({ NODE_ENV: "development", MOBILE_MONEY_PSP: "legacy" });
+  const report = describeProviderRails({ NODE_ENV: "development" });
   assert.equal(report.rails.length, 5);
-  assert.equal(report.mocked.length, 5, "rien n'est configuré ⇒ tout est simulé hors prod");
-  assert.equal(report.ok, true);
+  // Carte : rien n'est configuré ⇒ simulée hors production.
+  assert.deepEqual(report.mocked.map((r) => r.provider), ["visa_direct"]);
+  // Mobile money : exécuté par Monerails (2026-12-14), JAMAIS simulé en
+  // silence — sans clé, les quatre opérateurs ne sont pas prêts.
+  const mm = report.rails.filter((r) => r.rail === "mobilemoney");
+  assert.equal(mm.length, 4);
+  assert.ok(mm.every((r) => r.ok === false && r.mock === false && r.reason === "via monerails"));
+  assert.equal(report.ok, true, "aucun rail déclaré : rien n'est exigé");
 });
 
 test("l'inventaire ne s'arrête pas au premier rail cassé", () => {
@@ -198,19 +203,29 @@ test("l'inventaire ne s'arrête pas au premier rail cassé", () => {
 test("un inventaire mixte sépare correctement réels, simulés et cassés", () => {
   const report = describeProviderRails({
     NODE_ENV: "production",
-    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "orange,mtn,moov,wave,visa_direct",
-    WAVE_BASE_URL: "https://api.wave.example",
-    ORANGE_BASE_URL: "https://api.orange.example",
-    MTN_MOCK: "true",
-    ALLOW_PROVIDER_MOCK_IN_PRODUCTION: "true",
-    // moov, visa_direct : déclarés, non configurés ⇒ cassés
+    // Mobile money : Monerails prêt (clé réelle en production + secret des rappels).
+    MONERAILS_API_KEY: "mr_live_" + "a".repeat(24),
+    MONERAILS_WEBHOOK_SECRET: "whsec_x",
+    // visa_direct : déclaré, non configuré ⇒ cassé
   });
 
-  assert.deepEqual(report.live.map((r) => r.provider).sort(), ["orange", "wave"]);
-  assert.deepEqual(report.mocked.map((r) => r.provider), ["mtn"]);
-  assert.equal(report.broken.length, 2);
+  assert.deepEqual(report.live.map((r) => r.provider).sort(), ["moov", "mtn", "orange", "wave"]);
+  assert.deepEqual(report.mocked, []);
+  assert.deepEqual(report.broken.map((r) => r.provider), ["visa_direct"]);
   assert.equal(report.ok, false);
+
+  // Carte simulée autorisée en production : elle passe en « simulés ».
+  const mixed = describeProviderRails({
+    NODE_ENV: "production",
+    PROVIDER_RAILS_ENABLED: "orange,visa_direct",
+    MONERAILS_API_KEY: "mr_live_" + "a".repeat(24),
+    MONERAILS_WEBHOOK_SECRET: "whsec_x",
+    VISA_DIRECT_MOCK: "true",
+    ALLOW_PROVIDER_MOCK_IN_PRODUCTION: "true",
+  });
+  assert.deepEqual(mixed.mocked.map((r) => r.provider), ["visa_direct"]);
+  assert.equal(mixed.ok, true);
 });
 
 test("assertProviderRails nomme TOUS les rails en défaut", () => {
@@ -251,8 +266,7 @@ test("le rapport signale explicitement qu'aucun rail réel n'existe", () => {
   const text = formatProviderRailsReport(
     describeProviderRails({
       NODE_ENV: "development",
-      MOBILE_MONEY_PSP: "legacy",
-      PROVIDER_RAILS_ENABLED: "orange,mtn,moov,wave,visa_direct",
+      PROVIDER_RAILS_ENABLED: "visa_direct",
     })
   ).join("\n");
 
@@ -270,13 +284,16 @@ test("chaque adapter consomme resolveProviderMode et n'a plus de défaut permiss
 
   const dir = path.join(__dirname, "..", "src", "providers");
   const files = [
-    "mobilemoney/orangeAdapter.js",
-    "mobilemoney/mtnAdapter.js",
-    "mobilemoney/moovAdapter.js",
-    "mobilemoney/waveAdapter.js",
     "card/visaDirectAdapter.js",
     // Plus d'adapter bancaire : le fichier a été supprimé le 2026-08-26.
+    // Plus d'adapter par opérateur mobile money : supprimés le 2026-12-14,
+    // Monerails exécute tout (contrat vérifié juste en dessous).
   ];
+
+  // Monerails n'a AUCUN mode simulé : sans clé conforme, il REFUSE (503).
+  const monerails = fs.readFileSync(path.join(dir, "mobilemoney/monerailsAdapter.js"), "utf8");
+  assert.doesNotMatch(monerails, /_MOCK\b/, "l'adaptateur Monerails ne doit lire aucun drapeau de simulation");
+  assert.match(monerails, /deps\.getClient\(\)/);
 
   for (const f of files) {
     const src = fs.readFileSync(path.join(dir, f), "utf8");
@@ -310,25 +327,46 @@ test("un adapter réel mais non configuré lève au lieu de simuler", async () =
 
   try {
     process.env.NODE_ENV = "production";
-    delete process.env.ORANGE_BASE_URL;
-    delete process.env.ORANGE_MOCK;
+    delete process.env.APP_ENV;
+    delete process.env.VISA_DIRECT_BASE_URL;
+    delete process.env.VISA_DIRECT_MOCK;
+    delete process.env.MONERAILS_API_KEY;
 
-    delete require.cache[require.resolve("../src/providers/mobilemoney/orangeAdapter")];
-    const orange = require("../src/providers/mobilemoney/orangeAdapter");
+    delete require.cache[require.resolve("../src/providers/card/visaDirectAdapter")];
+    const visa = require("../src/providers/card/visaDirectAdapter");
 
     await assert.rejects(
-      () => orange.payout({ amount: 1000, currency: "XOF" }),
+      () => visa.payout({ amount: 1000, currency: "CAD" }),
       (err) => {
         assert.equal(err.code, "PROVIDER_NOT_CONFIGURED");
         return true;
       },
       "un rail non configuré doit REFUSER, jamais accuser réception"
     );
+
+    // Mobile money : Monerails sans clé REFUSE aussi, avant tout appel.
+    const monerails = require("../src/providers/mobilemoney/monerailsAdapter");
+    await assert.rejects(
+      () =>
+        monerails.payout({
+          txReference: "PNV-T1",
+          amount: 1000,
+          currency: "XOF",
+          country: "CI",
+          operator: "orange",
+          recipient: { phone: "+2250700000001", name: "Awa Kone" },
+        }),
+      (err) => {
+        assert.equal(err.status, 503);
+        assert.equal(err.code, "MONERAILS_KEY_MISSING");
+        return true;
+      }
+    );
   } finally {
     for (const k of Object.keys(process.env)) {
       if (!(k in saved)) delete process.env[k];
     }
     Object.assign(process.env, saved);
-    delete require.cache[require.resolve("../src/providers/mobilemoney/orangeAdapter")];
+    delete require.cache[require.resolve("../src/providers/card/visaDirectAdapter")];
   }
 });

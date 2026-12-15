@@ -59,34 +59,23 @@
  */
 
 const { inspectProviderMode } = require("./providerMode");
-const { resolveMobileMoneyPsp } = require("./mobileMoneyPsp");
 const { describeMonerails } = require("./monerails/monerailsClient");
 
 /**
- * Qui exécute le mobile money réel, et est-il prêt ? (2026-12-14)
+ * Le mobile money réel est-il prêt ? (2026-12-14)
  *
- * Avec `MOBILE_MONEY_PSP=monerails` (défaut), les opérateurs ne sont plus
- * appelés en direct : leurs variables `<OPÉRATEUR>_*` ne disent RIEN de la
- * capacité à payer. Un opérateur est alors prêt si, et seulement si, Monerails
- * l'est : clé conforme à l'environnement (test hors production, réelle en
- * production) ET secret des rappels posé — sans ce dernier, chaque prélèvement
- * resterait en attente pour toujours, l'argent pris chez le payeur.
+ * Tout ordre mobile money réel est exécuté par l'agrégateur Monerails : aucun
+ * opérateur n'est appelé en direct (aucun contrat, aucun adaptateur). Un
+ * opérateur est donc prêt si, et seulement si, Monerails l'est : clé conforme
+ * à l'environnement (test hors production, réelle en production) ET secret des
+ * rappels posé — sans ce dernier, chaque prélèvement resterait en attente pour
+ * toujours, l'argent pris chez le payeur.
  */
 function describeMobileMoneyExecution(env) {
-  let psp;
-  try {
-    psp = resolveMobileMoneyPsp(env);
-  } catch (err) {
-    return { psp: null, error: err.message, code: err.code, monerails: null };
-  }
-
-  if (psp !== "monerails") return { psp, error: null, code: null, monerails: null };
-
   const monerails = describeMonerails(env);
   const ready = monerails.apiReady && monerails.webhooksReady;
 
   return {
-    psp,
     monerails,
     error: ready
       ? null
@@ -98,17 +87,20 @@ function describeMobileMoneyExecution(env) {
 }
 
 /**
- * Les sept rails, avec leur préfixe d'environnement.
+ * Les lignes offertes (quatre opérateurs mobile money, une carte), avec leur
+ * préfixe d'environnement quand le prestataire en a un.
  *
  * Cette liste doit rester alignée sur `providerSelector.js`. Elle est explicite
  * plutôt que dérivée des adapters : un adapter oublié ici doit se voir en
  * relecture, pas disparaître silencieusement de l'inventaire.
  */
 const RAILS = Object.freeze([
-  { rail: "mobilemoney", provider: "orange",       envPrefix: "ORANGE" },
-  { rail: "mobilemoney", provider: "mtn",          envPrefix: "MTN" },
-  { rail: "mobilemoney", provider: "moov",         envPrefix: "MOOV" },
-  { rail: "mobilemoney", provider: "wave",         envPrefix: "WAVE" },
+  // Opérateurs mobile money : tous exécutés par Monerails (2026-12-14) — aucune
+  // variable propre à un opérateur ; leur état est celui de Monerails.
+  { rail: "mobilemoney", provider: "orange",       envPrefix: null },
+  { rail: "mobilemoney", provider: "mtn",          envPrefix: null },
+  { rail: "mobilemoney", provider: "moov",         envPrefix: null },
+  { rail: "mobilemoney", provider: "wave",         envPrefix: null },
   { rail: "card",        provider: "visa_direct",  envPrefix: "VISA_DIRECT" },
   // ⚠️ PAS DE RAIL BANCAIRE. Retiré le 2026-08-26 : le §1 de l'architecture
   // cible dit qu'il n'y en a aucun et qu'il ne faut en créer un que si cela
@@ -150,16 +142,15 @@ function describeProviderRails(env = process.env) {
   const mobileMoney = describeMobileMoneyExecution(env);
 
   const rails = RAILS.map(({ rail, provider, envPrefix }) => {
-    const baseURL = String(env[`${envPrefix}_BASE_URL`] || "").trim();
+    const baseURL = envPrefix ? String(env[`${envPrefix}_BASE_URL`] || "").trim() : "";
 
     const state =
-      rail === "mobilemoney" && mobileMoney.psp !== "legacy"
-        ? // Exécuté par Monerails (ou prestataire inconnu) : l'état de
-          // l'opérateur EST celui de l'exécutant.
+      rail === "mobilemoney"
+        ? // Exécuté par Monerails : l'état de l'opérateur EST celui de l'exécutant.
           {
             ok: !mobileMoney.error,
             mock: false,
-            reason: mobileMoney.psp ? `via ${mobileMoney.psp}` : "prestataire mobile money invalide",
+            reason: "via monerails",
             error: mobileMoney.error ? { message: mobileMoney.error, code: mobileMoney.code } : null,
           }
         : inspectProviderMode({ provider, envPrefix, baseURL, env });
@@ -201,7 +192,6 @@ function describeProviderRails(env = process.env) {
     broken: rails.filter((r) => r.enabled && !r.ok),
     ok: rails.every((r) => !r.enabled || r.ok),
     declared: actives !== null,
-    mobileMoneyPsp: mobileMoney.psp,
     monerails: mobileMoney.monerails,
   };
 }
@@ -222,13 +212,6 @@ function formatProviderRailsReport(report) {
       `[providers] mobile money exécuté par Monerails (APP_ENV=${m.appEnv}) — ` +
       `API : ${m.api} ; rappels : ${m.webhooks}`;
     lines.push(m.apiReady && m.webhooksReady ? line : line.replace("[providers] ", "[providers] ⚠️  "));
-  } else if (report.mobileMoneyPsp === "legacy") {
-    lines.push(
-      "[providers] ⚠️  MOBILE_MONEY_PSP=legacy : adaptateurs par opérateur (aucun " +
-        "n'est contracté) — bascule de secours, pas un mode d'exploitation."
-    );
-  } else if (report.mobileMoneyPsp === null) {
-    lines.push("[providers] ❌ MOBILE_MONEY_PSP invalide : aucun ordre mobile money n'est routé.");
   }
 
   if (report.live.length) {

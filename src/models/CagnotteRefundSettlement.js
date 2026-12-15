@@ -63,6 +63,14 @@ module.exports = function buildCagnotteRefundSettlementModel(conn) {
       rail: { type: String, required: true, lowercase: true, trim: true },
       provider: { type: String, required: true, lowercase: true, trim: true },
       phoneLast4: { type: String, required: true, trim: true, maxlength: 4 },
+      /**
+       * Destinataire (2026-12-14) : exigés par le prestataire mobile money
+       * (Monerails) pour un versement. Le nom est celui que l'invité a donné en
+       * payant (`CollectionIntent.payerDisplayName`) ; le pays est LU sur
+       * l'indicatif du numéro saisi. Absents sur un document antérieur.
+       */
+      recipientName: { type: String, default: null, trim: true, maxlength: 80 },
+      country: { type: String, default: null, uppercase: true, trim: true, maxlength: 2 },
       providerReference: { type: String, default: null, trim: true },
       providerStatus: { type: String, default: null, trim: true },
       mock: { type: Boolean, default: false },

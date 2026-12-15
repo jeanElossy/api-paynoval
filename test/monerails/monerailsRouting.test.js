@@ -4,9 +4,9 @@
  * Aiguillage du mobile money réel vers Monerails, et place de Monerails dans le
  * chemin unique de l'argent.
  *
- *   - réel : tout opérateur connu ⇒ adaptateur Monerails (défaut) ;
- *   - simulation : toujours l'homologue de simulation de l'opérateur ;
- *   - `MOBILE_MONEY_PSP` inconnue ⇒ refus (503), jamais un repli ;
+ *   - réel : tout opérateur servi ⇒ adaptateur Monerails, le seul exécutant ;
+ *   - simulation : l'homologue de simulation de Monerails, au même nom ;
+ *   - opérateur inconnu ⇒ refus, jamais un repli ;
  *   - le rappel « authentique sans règlement » n'est acquitté qu'APRÈS la
  *     vérification de signature et AVANT le registre ;
  *   - le versement Monerails n'est appelé que par les exécuteurs, eux-mêmes
@@ -24,29 +24,33 @@ const monerailsAdapter = require("../../src/providers/mobilemoney/monerailsAdapt
 
 const SRC = path.join(__dirname, "../../src");
 
-test("réel : chaque opérateur part chez Monerails par défaut", () => {
+test("chaque opérateur servi est exécuté par Monerails — et lui seul", () => {
   // Noms canoniques : les alias (`orange_money`, `flooz`…) sont normalisés en
   // amont par `providerExecutorRegistry.normalizeProvider`.
-  for (const operator of ["orange", "mtn", "moov", "wave", "ORANGE", " Wave "]) {
-    assert.equal(selector.routeLiveMobileMoney(operator, {}), monerailsAdapter, operator);
+  for (const operator of ["orange", "mtn", "moov", "wave", "ORANGE", " Wave ", "monerails"]) {
+    assert.equal(selector.getMobileMoneyAdapter(operator), monerailsAdapter, operator);
   }
-  assert.equal(selector.routeLiveMobileMoney("monerails", {}), monerailsAdapter);
+  assert.deepEqual([...selector.MOBILE_MONEY_OPERATORS].sort(), ["moov", "mtn", "orange", "wave"]);
 });
 
-test("réel : MOBILE_MONEY_PSP=legacy rend l'adaptateur de l'opérateur", () => {
-  const adapter = selector.routeLiveMobileMoney("wave", { MOBILE_MONEY_PSP: "legacy" });
-  assert.equal(adapter.provider, "wave");
+test("un opérateur inconnu est REFUSÉ, jamais confié à Monerails « au cas où »", () => {
+  for (const operator of ["djamo", "", "free", "airtel"]) {
+    assert.throws(() => selector.getMobileMoneyAdapter(operator), /Unsupported mobile money provider/, operator);
+  }
 });
 
-test("réel : valeur inconnue ⇒ 503 nommé, jamais un repli", () => {
-  assert.throws(() => selector.routeLiveMobileMoney("wave", { MOBILE_MONEY_PSP: "monerail" }), {
-    code: "MOBILE_MONEY_PSP_INVALID",
-    status: 503,
-  });
-});
-
-test("réel : un opérateur inconnu est refusé, même routé chez Monerails", () => {
-  assert.throws(() => selector.routeLiveMobileMoney("djamo", {}), /Unsupported mobile money provider/);
+test("plus aucun adaptateur par opérateur ni bascule de secours (2026-12-14)", () => {
+  for (const gone of [
+    "providers/mobilemoney/waveAdapter.js",
+    "providers/mobilemoney/orangeAdapter.js",
+    "providers/mobilemoney/mtnAdapter.js",
+    "providers/mobilemoney/moovAdapter.js",
+    "providers/mobilemoney/accountNameLookup.js",
+    "providers/mobileMoneyPsp.js",
+  ]) {
+    assert.equal(fs.existsSync(path.join(SRC, gone)), false, `${gone} ne doit pas revenir`);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(SRC, "providers/mobilemoney")).sort(), ["monerailsAdapter.js"]);
 });
 
 test("getProviderAdapter : live ⇒ Monerails ; simulation ⇒ son homologue de simulation, au même nom", () => {
@@ -122,4 +126,30 @@ test("transfert vers un tiers : aucun versement tant que le destinataire n'a pas
   const guard = src.indexOf('if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM")');
   const execute = src.indexOf("await resolved.execute(");
   assert.ok(guard > 0 && execute > guard, "le verrou de réclamation doit précéder l'appel prestataire");
+});
+
+test("simulation : relecture « indisponible » (aucune décision), code du payeur contrôlé comme en réel", async () => {
+  const sandbox = selector.getProviderAdapter({
+    rail: "mobilemoney",
+    provider: "wave",
+    mode: "sandbox",
+    appEnv: "staging",
+  });
+
+  // Jamais un faux « introuvable » : la reprise n'en tire aucune décision.
+  assert.deepEqual(await sandbox.retrieve({ kind: "payout", reference: "PNV-1" }), {
+    outcome: "uncertain",
+    code: "SANDBOX_NO_RETRIEVAL",
+  });
+
+  await assert.rejects(() => sandbox.authorizeCollection({ providerReference: "x", otp: "12" }), {
+    code: "OTP_INVALID",
+  });
+  assert.equal((await sandbox.authorizeCollection({ providerReference: "x", otp: "123456" })).outcome, "ok");
+
+  // L'interface réelle n'expose ni la fabrique ni les outils de test.
+  assert.deepEqual(
+    Object.keys(monerailsAdapter).filter((k) => /createMonerailsAdapter|SETTLEMENT_EVENTS|pickObjectFields/.test(k)),
+    []
+  );
 });
