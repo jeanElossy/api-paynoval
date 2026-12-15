@@ -50,6 +50,12 @@ module.exports = (err, req, res, next) => {
   // Réclamation d'un transfert (2026-11-04) : essais restants sur le lien, un
   // simple nombre — rien qui renseigne sur la réponse ou le code.
   if (Number.isInteger(err.attemptsLeft) && err.attemptsLeft >= 0) response.attemptsLeft = err.attemptsLeft;
+  // Plafond du premier envoi vers un numéro (2026-12-15) : montant et devise du
+  // plafond, rien d'autre — l'app l'affiche sans le deviner.
+  if (Number.isFinite(err.limit) && /^[A-Z]{3}$/.test(String(err.limitCurrency || ""))) {
+    response.limit = err.limit;
+    response.currency = err.limitCurrency;
+  }
 
   // Stack trace uniquement hors prod pour 500
   if (process.env.NODE_ENV !== 'production' && statusCode === 500) {
