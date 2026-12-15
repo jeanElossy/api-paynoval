@@ -16,6 +16,12 @@ const {
   matchesAnyToken,
 } = require("../utils/internalTokens");
 const { initiate } = require("../controllers/collectionIntentController");
+const asyncHandler = require("express-async-handler");
+const { payerCodeLimiter } = require("../middleware/payerCodeLimiter");
+const {
+  submitGuestPayerCode,
+  resendGuestPayerCode,
+} = require("../services/transactions/handlers/payerCode");
 const publicCollectionAml = require("../middleware/publicCollectionAml");
 
 const router = express.Router();
@@ -93,6 +99,34 @@ router.post(
   publicCollectionAml,
 
   initiate
+);
+
+/**
+ * CODE DE VALIDATION DU PAYEUR INVITÉ (2026-12-14) — `handlers/payerCode.js`.
+ *
+ * Même porte que l'initiation : jeton interne de la passerelle, qui borne aussi
+ * le débit public. Tentatives plafonnées PAR ENCAISSEMENT ici même. Le code
+ * n'est jamais renvoyé, même dans une erreur de validation (le format est
+ * contrôlé par le cœur, qui ne cite pas la valeur). Aucun argent ne bouge.
+ */
+router.post(
+  "/:reference/payer-code",
+  verifyInternalToken,
+  payerCodeLimiter("submit"),
+  asyncHandler(async (req, res) => {
+    const out = await submitGuestPayerCode({ reference: req.params.reference, otp: req.body?.otp });
+    return res.status(200).json(out);
+  })
+);
+
+router.post(
+  "/:reference/payer-code-resend",
+  verifyInternalToken,
+  payerCodeLimiter("resend"),
+  asyncHandler(async (req, res) => {
+    const out = await resendGuestPayerCode({ reference: req.params.reference });
+    return res.status(200).json(out);
+  })
 );
 
 module.exports = router;

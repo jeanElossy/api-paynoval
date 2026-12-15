@@ -1,5 +1,6 @@
 "use strict";
 
+const { sanitizeMobileMoneyNextAction } = require("./nextAction");
 const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
@@ -268,7 +269,8 @@ async function startMobileMoneyCollection({ req, transaction }) {
      * liste blanche par l'adaptateur ; `submitExternalExecution` le rend tel
      * quel à l'app.
      */
-    nextAction: result?.nextAction || null,
+    // Second filtre (types fermés, champs nommés) : `./nextAction`.
+    nextAction: sanitizeMobileMoneyNextAction(result?.nextAction),
     raw: result?.raw || result || null,
   };
 }
