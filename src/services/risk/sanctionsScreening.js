@@ -53,6 +53,7 @@
 
 const axios = require("axios");
 const crypto = require("crypto");
+const { screenWithSumsubTransactionMonitoring } = require("./sumsubTransactionScreening");
 
 /**
  * Chargement DIRECT, sans `try/catch`. La version du bord se repliait en
@@ -737,12 +738,16 @@ async function sumsubRequest({ method = "GET", path, body = null }) {
   const bodyString = body ? JSON.stringify(body) : "";
   const headers = buildSumsubHeaders(method, path, bodyString);
 
+  // Les octets ENVOYÉS sont ceux qui ont été SIGNÉS (`bodyString`), et aucune
+  // redirection n'est suivie (la signature ne vaut que pour cet hôte).
   const response = await axios.request({
     method,
     url: `${baseUrl}${path}`,
-    data: body || undefined,
+    data: bodyString || undefined,
     timeout: getTimeoutMs(),
     headers,
+    maxRedirects: 0,
+    transformRequest: [(data) => data],
   });
 
   return response.data || {};
@@ -1239,7 +1244,18 @@ async function runProviderScreening(queries, input) {
   }
 
   if (provider === "sumsub") {
-    return callSumsubAml(input);
+    /**
+     * 2026-12-15 : la transaction et sa CONTREPARTIE (surveillance des
+     * transactions de Sumsub, synchrone). L'ancien `callSumsubAml` relançait le
+     * seul contrôle de l'expéditeur et rendait toujours « propre ».
+     */
+    const { senderApplicantId } = getSumsubApplicantIds(input);
+    return screenWithSumsubTransactionMonitoring({
+      queries,
+      input,
+      applicantId: senderApplicantId,
+      request: sumsubRequest,
+    });
   }
 
   if (provider === "complyadvantage") {
@@ -1290,6 +1306,12 @@ async function screenTransactionCounterparties(input = {}) {
     const hits = Array.isArray(providerResult.hits) ? providerResult.hits : [];
     const outcome = decideScreeningOutcome(hits);
 
+    // Un prestataire peut décider lui-même (Sumsub : transaction REJETÉE).
+    if (providerResult.blocked === true && !outcome.blocked) {
+      outcome.blocked = true;
+      outcome.reason = providerResult.reason || outcome.reason;
+    }
+
     const reviewRequired =
       outcome.reviewRequired || providerResult.reviewRequired === true;
 
@@ -1314,10 +1336,13 @@ async function screenTransactionCounterparties(input = {}) {
       },
     };
   } catch (err) {
+    // Jamais le corps de réponse du prestataire : il peut porter des noms
+    // et des correspondances (règle B.4). Statut et code seulement.
     logger.error?.("[SanctionsScreening] erreur provider", {
       provider: getProvider(),
       code: err?.code || null,
-      message: err?.response?.data || err?.message || String(err),
+      status: err?.response?.status || null,
+      providerCode: err?.response?.data?.errorCode || err?.response?.data?.code || null,
     });
 
     if (shouldFailClosed()) {
