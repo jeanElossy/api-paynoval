@@ -235,11 +235,10 @@ test("plus aucun repli silencieux sur l'opérateur « wave »", () => {
 /* 4. Les adapters de simulation — même interface, aucun réseau               */
 /* ========================================================================== */
 
+// Mobile money : un seul exécutant réel, Monerails (2026-12-14) — les
+// adaptateurs par opérateur ont été supprimés.
 const REAL_ADAPTERS = {
-  wave: require("../src/providers/mobilemoney/waveAdapter"),
-  orange: require("../src/providers/mobilemoney/orangeAdapter"),
-  mtn: require("../src/providers/mobilemoney/mtnAdapter"),
-  moov: require("../src/providers/mobilemoney/moovAdapter"),
+  monerails: require("../src/providers/mobilemoney/monerailsAdapter"),
   visa_direct: require("../src/providers/card/visaDirectAdapter"),
 };
 
@@ -281,7 +280,7 @@ test("parité de surface : chaque adapter de simulation expose l'interface du r�
 test("un adapter de simulation refuse une transaction live", async () => {
   const sbx = makeSandboxAdapter({
     rail: "mobilemoney",
-    realAdapter: REAL_ADAPTERS.orange,
+    realAdapter: REAL_ADAPTERS.monerails,
     deps: fakeDeps().deps,
   });
 
@@ -293,7 +292,7 @@ test("un adapter de simulation refuse une transaction live", async () => {
 
 test("l'ordre de simulation est accepté, planifié avec le scénario, et marqué fabriqué", async () => {
   const { deps, calls } = fakeDeps({ outcome: "failure", confirmationDelaySeconds: 7 });
-  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: REAL_ADAPTERS.mtn, deps });
+  const sbx = makeSandboxAdapter({ rail: "mobilemoney", realAdapter: REAL_ADAPTERS.monerails, deps });
 
   const result = await sbx.payout({ tx: { _id: "t1", mode: "sandbox", userId: "u1" } });
 
@@ -320,7 +319,7 @@ test("un dépôt par carte rend une authentification 3-D Secure à effectuer", a
 test("un rappel HTTP ne peut pas viser un prestataire de simulation", async () => {
   const sbx = makeSandboxAdapter({
     rail: "mobilemoney",
-    realAdapter: REAL_ADAPTERS.wave,
+    realAdapter: REAL_ADAPTERS.monerails,
     deps: fakeDeps().deps,
   });
   await assert.rejects(() => sbx.parseWebhook({ body: {} }), {

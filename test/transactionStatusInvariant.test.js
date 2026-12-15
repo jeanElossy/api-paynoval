@@ -94,10 +94,6 @@ const FOREIGN_STATUS_FILES = new Set([
   "Device.js",
   "User.js",
   "cancellation.service.js",    // écrit le statut des TxRefundRequest
-  "orangeAdapter.js",           // canonicalStatus() → vocabulaire PRESTATAIRE
-  "mtnAdapter.js",
-  "moovAdapter.js",
-  "waveAdapter.js",
   "visaDirectAdapter.js",
   "bankGenericAdapter.js",
 ]);

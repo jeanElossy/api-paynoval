@@ -31,7 +31,8 @@ const gate = require("../src/services/payoutRecipients/recipientAccountGate");
 const { verifyPayoutRecipient } = require("../src/services/payoutRecipients/recipientVerificationService");
 const { makeSandboxAdapter } = require("../src/providers/sandbox/sandboxAdapters");
 const scenario = require("../src/providers/sandbox/sandboxScenario");
-const ORANGE = require("../src/providers/mobilemoney/orangeAdapter");
+// Seul exécutant du mobile money réel depuis le 2026-12-14.
+const MONERAILS = require("../src/providers/mobilemoney/monerailsAdapter");
 const errorHandler = require("../src/middleware/errorHandler");
 const runtime = require("../src/services/transactions/shared/runtime");
 const requireTransactionEligibility = require("../src/middleware/requireTransactionEligibility");
@@ -290,7 +291,7 @@ function sandboxChain(scenarioValue) {
   const store = { scenario: scenarioValue, peeked: 0, taken: 0, scheduled: [] };
   const adapter = makeSandboxAdapter({
     rail: "mobilemoney",
-    realAdapter: ORANGE,
+    realAdapter: MONERAILS,
     deps: {
       peekScenario: async () => {
         store.peeked += 1;

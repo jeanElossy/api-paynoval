@@ -123,8 +123,9 @@ function makeSandboxAdapter({ rail, realAdapter, deps = null }) {
   /**
    * Nom du titulaire, en simulation (décision du 2026-12-12). Aucun réseau :
    * l'issue vient du scénario du compte (`planNameLookupOutcome`), le nom est
-   * FICTIF et déterministe (`sandboxHolderName`). Même forme de réponse que
-   * l'adaptateur réel (`mobilemoney/accountNameLookup.js`).
+   * FICTIF et déterministe (`sandboxHolderName`). Forme de réponse du contrat
+   * `lookupAccountName` (`{ supported, outcome, holder }`) ; en réel, Monerails
+   * ne l'offre pas et répond `{ supported: false }`.
    *
    * Carte : aucune vérification de nom, comme en production.
    */
@@ -153,6 +154,33 @@ function makeSandboxAdapter({ rail, realAdapter, deps = null }) {
     payout: (input) => execute("payout", input),
     collect: (input) => execute("collect", input),
     lookupAccountName,
+
+    /**
+     * Relecture chez le prestataire (interface Monerails, 2026-12-14). En
+     * simulation il n'y a rien à relire : l'issue vient du worker de
+     * simulation. La réponse « relecture indisponible » ne permet AUCUNE
+     * décision à l'appelant (règle de la reprise des ordres) — jamais un faux
+     * « introuvable » qui ferait échouer un ordre.
+     */
+    async retrieve() {
+      return { outcome: "uncertain", code: "SANDBOX_NO_RETRIEVAL" };
+    },
+
+    /**
+     * Code de validation du payeur (interface Monerails, 2026-12-14) : même
+     * contrôle de format qu'en réel (4 à 8 chiffres), puis accepté ; le rappel
+     * de simulation tranche l'issue, comme pour tout ordre de simulation.
+     */
+    async authorizeCollection({ otp } = {}) {
+      if (!/^\d{4,8}$/.test(String(otp ?? "").trim())) {
+        throw sandboxError("Code de validation invalide : 4 à 8 chiffres.", "OTP_INVALID", 422);
+      }
+      return { outcome: "ok", status: "processing", externalStatus: "processing", nextAction: null };
+    },
+
+    async resendCollectionOtp() {
+      return { outcome: "ok", code: null };
+    },
 
     /**
      * Les rappels de simulation ne passent JAMAIS par HTTP : ils sont livrés

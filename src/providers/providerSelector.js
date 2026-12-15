@@ -1,11 +1,6 @@
 "use strict";
 
-const waveAdapter = require("./mobilemoney/waveAdapter");
-const orangeAdapter = require("./mobilemoney/orangeAdapter");
-const mtnAdapter = require("./mobilemoney/mtnAdapter");
-const moovAdapter = require("./mobilemoney/moovAdapter");
 const monerailsAdapter = require("./mobilemoney/monerailsAdapter");
-const { MOBILE_MONEY_PSPS, resolveMobileMoneyPsp } = require("./mobileMoneyPsp");
 
 /**
  * ⚠️ AUCUN ADAPTER BANCAIRE. Le rail « bank » a été RETIRÉ le 2026-08-26.
@@ -36,53 +31,29 @@ function norm(v) {
   return String(v || "").trim().toLowerCase();
 }
 
-function getMobileMoneyAdapter(provider) {
-  switch (norm(provider)) {
-    case "wave":
-      return waveAdapter;
-    case "orange":
-      return orangeAdapter;
-    case "mtn":
-      return mtnAdapter;
-    case "moov":
-      return moovAdapter;
-    case "monerails":
-      return monerailsAdapter;
-    default:
-      throw new Error(`Unsupported mobile money provider: ${provider}`);
-  }
-}
-
 /**
- * ═══ QUI EXÉCUTE LE MOBILE MONEY RÉEL (2026-12-14) ═══════════════════════
+ * ═══ MOBILE MONEY : UN SEUL EXÉCUTANT, MONERAILS (2026-12-14) ═════════════
  *
- * Le client choisit un OPÉRATEUR (Orange, MTN, Moov, Wave) ; le prestataire qui
- * exécute l'ordre est un autre axe. Depuis le partenariat Monerails (décision
- * de l'utilisateur du 2026-12-14), TOUT ordre mobile money RÉEL passe par
- * l'agrégateur Monerails, l'opérateur devenant un champ de l'ordre.
+ * Le client choisit un OPÉRATEUR (Orange, MTN, Moov, Wave) ; l'ordre réel est
+ * exécuté par l'agrégateur Monerails, l'opérateur n'étant qu'un champ de
+ * l'ordre. PayNoval n'a AUCUN contrat direct avec un opérateur : les anciens
+ * adaptateurs par opérateur (`waveAdapter`, `orangeAdapter`, `mtnAdapter`,
+ * `moovAdapter`, jamais branchés à un opérateur réel) ont été SUPPRIMÉS sur
+ * décision de l'utilisateur du 2026-12-14. Pratique des fintechs du corridor
+ * (Chipper Cash, LemFi, Taptap Send…) : un agrégateur, derrière une
+ * interface d'adaptateur — un second agrégateur se brancherait ici, sans
+ * toucher le moteur.
  *
- *   MOBILE_MONEY_PSP=monerails  (défaut) adaptateur Monerails
- *   MOBILE_MONEY_PSP=legacy      anciens adaptateurs par opérateur (jamais
- *                                branchés à un opérateur réel : simulés hors
- *                                production, refusés en production)
- *
- * Une valeur inconnue REFUSE (503) au lieu de retomber sur l'un ou l'autre :
- * une faute de frappe ne choisit pas qui reçoit les ordres de paiement.
- *
- * La SIMULATION suit le même aiguillage : un compte de simulation reçoit
- * l'homologue de simulation de l'adaptateur réel (voir `getProviderAdapter`).
- *
- * La règle elle-même vit dans `mobileMoneyPsp.js`, partagée avec le rapport de
- * démarrage.
+ * La table des opérateurs reste CLOSE : un opérateur inconnu lève, il n'est
+ * jamais confié à Monerails « au cas où ». La simulation suit le même
+ * aiguillage (voir `getProviderAdapter`).
  */
+const MOBILE_MONEY_OPERATORS = Object.freeze(["orange", "mtn", "moov", "wave"]);
 
-function routeLiveMobileMoney(provider, env = process.env) {
-  // L'opérateur est validé d'abord, avec la même table que la simulation :
-  // un opérateur inconnu lève, quel que soit le prestataire.
-  const operatorAdapter = getMobileMoneyAdapter(provider);
-  if (operatorAdapter === monerailsAdapter) return monerailsAdapter;
-
-  return resolveMobileMoneyPsp(env) === "monerails" ? monerailsAdapter : operatorAdapter;
+function getMobileMoneyAdapter(provider) {
+  const name = norm(provider);
+  if (name === "monerails" || MOBILE_MONEY_OPERATORS.includes(name)) return monerailsAdapter;
+  throw new Error(`Unsupported mobile money provider: ${provider}`);
 }
 
 function getCardAdapter(provider) {
@@ -155,7 +126,7 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
     // inconnu, Stripe). Aucun appel n'est fait sur lui.
     // Même aiguillage que le réel (Monerails pour le mobile money) : l'homologue
     // de simulation porte le nom du prestataire qui exécuterait l'ordre réel.
-    const real = resolveRealAdapter({ rail, provider, route: true });
+    const real = resolveRealAdapter({ rail, provider });
     return getSandboxAdapter({ rail: norm(rail), realAdapter: real });
   }
 
@@ -163,7 +134,7 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
   // soit le mode porté par l'appelant.
   assertRealRailAllowed({ appEnv, rail, provider });
 
-  const adapter = resolveRealAdapter({ rail, provider, route: true });
+  const adapter = resolveRealAdapter({ rail, provider });
   const normalizedRail = norm(rail);
 
   return getTxMetrics().instrumentAdapter(adapter, {
@@ -175,7 +146,7 @@ function getProviderAdapter({ rail, provider, mode, appEnv = APP_ENV }) {
   });
 }
 
-function resolveRealAdapter({ rail, provider, route = false }) {
+function resolveRealAdapter({ rail, provider }) {
   const normalizedRail = norm(rail);
 
   let adapter;
@@ -184,9 +155,7 @@ function resolveRealAdapter({ rail, provider, route = false }) {
     case "mobilemoney":
     case "mobile_money":
     case "mobile-money":
-      // `route` : aiguillage vers le prestataire qui exécute (Monerails par
-      // défaut, `MOBILE_MONEY_PSP`). Sans lui : l'adaptateur de l'opérateur.
-      adapter = route ? routeLiveMobileMoney(provider) : getMobileMoneyAdapter(provider);
+      adapter = getMobileMoneyAdapter(provider);
       break;
 
     case "bank":
@@ -225,9 +194,10 @@ function resolveRealAdapter({ rail, provider, route = false }) {
  * simulation n'interroge jamais un vrai opérateur.
  *
  * Un adaptateur sans cette capacité ne « vérifie » rien : `{ supported: false }`
- * — c'est la définition de la capacité absente, pas un repli. Tous les
- * adaptateurs actuels l'exposent (verrouillé par `test/sandboxMode.test.js` et
- * `test/payoutRecipientVerify.test.js`).
+ * — c'est la définition de la capacité absente, pas un repli. Monerails ne
+ * l'offre pas (2026-12-14) : en réel, la réponse est donc `UNSUPPORTED` et
+ * l'envoi continue par le lien de réclamation ; la simulation, elle, rend un
+ * nom fictif selon son scénario.
  */
 async function lookupAccountName({ rail, provider, mode, phoneE164, userId = null, appEnv = APP_ENV }) {
   const resolvedMode = requireMode(mode, `nom du titulaire ${norm(rail)}/${norm(provider)}`);
@@ -242,9 +212,7 @@ module.exports = {
   getProviderAdapter,
   lookupAccountName,
   getMobileMoneyAdapter,
-  resolveMobileMoneyPsp,
-  routeLiveMobileMoney,
-  MOBILE_MONEY_PSPS,
+  MOBILE_MONEY_OPERATORS,
   // Pas de `getBankAdapter` : le rail bancaire a été retiré le 2026-08-26 (§1).
   getCardAdapter,
 };

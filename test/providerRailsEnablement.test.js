@@ -89,15 +89,17 @@ test("un rail DÉCLARÉ mais non configuré bloque toujours le démarrage", () =
 test("un rail déclaré ET configuré démarre", () => {
   const env = {
     ...PROD,
-    // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
-    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "wave",
-    WAVE_BASE_URL: "https://api.wave.example",
-    WAVE_API_KEY: "k",
+    // Wave est exécuté par Monerails (2026-12-14) : c'est Monerails qu'on configure.
+    MONERAILS_API_KEY: "mr_live_" + "a".repeat(24),
+    MONERAILS_WEBHOOK_SECRET: "whsec_x",
   };
 
   assert.doesNotThrow(() => assertProviderRails(env));
-  assert.equal(describeProviderRails(env).live.length, 1);
+  const rapport = describeProviderRails(env);
+  assert.deepEqual(rapport.enabled.map((r) => r.provider), ["wave"]);
+  // Monerails prêt ⇒ chaque opérateur PEUT payer ; seul Wave est OFFERT.
+  assert.ok(rapport.live.some((r) => r.provider === "wave"));
 });
 
 test("les rails NON déclarés n'apparaissent jamais en défaut", () => {
@@ -107,10 +109,9 @@ test("les rails NON déclarés n'apparaissent jamais en défaut", () => {
    */
   const env = {
     ...PROD,
-    // Mécanisme par opérateur : derrière la bascule de secours (2026-12-14).
-    MOBILE_MONEY_PSP: "legacy",
     PROVIDER_RAILS_ENABLED: "wave",
-    WAVE_BASE_URL: "https://api.wave.example",
+    MONERAILS_API_KEY: "mr_live_" + "a".repeat(24),
+    MONERAILS_WEBHOOK_SECRET: "whsec_x",
   };
 
   const rapport = describeProviderRails(env);

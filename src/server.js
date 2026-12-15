@@ -1562,18 +1562,15 @@ async function bootstrap() {
 
     try {
       /**
-       * Règle B.6 : la vérification du nom du titulaire (2026-12-12) est
-       * INACTIVE tant qu'aucun opérateur n'est contracté. On le dit, avec sa
-       * conséquence pour l'expéditeur — et une activation incomplète aussi.
+       * Règle B.6 : la vérification du nom du titulaire (2026-12-12). Le mobile
+       * money réel passe par Monerails (2026-12-14), qui ne l'offre pas : on le
+       * dit, avec sa conséquence pour l'expéditeur.
        */
-      const {
-        describeNameLookupReadiness,
-        formatNameLookupReadiness,
-      } = require("./providers/mobilemoney/accountNameLookup");
-      for (const line of formatNameLookupReadiness(describeNameLookupReadiness(process.env))) {
-        if (line.includes("⚠️")) logger.warn(line);
-        else logger.info(line);
-      }
+      logger.info(
+        "[name-lookup] nom du titulaire NON vérifiable en réel (Monerails ne l'offre pas) — " +
+          "CONSÉQUENCE : l'envoi vers un tiers continue par le lien de réclamation (code SMS + " +
+          "question de sécurité) ; la simulation rend un nom fictif selon son scénario."
+      );
       // Tickets de vérification (2026-12-13) : actifs, ou leur absence et sa conséquence.
       const ticketLine = require("./services/payoutRecipients/verificationTicket").describeTicketReadiness();
       if (ticketLine.includes("⚠️")) logger.warn(ticketLine);

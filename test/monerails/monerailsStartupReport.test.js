@@ -24,7 +24,6 @@ const STAGING_READY = {
 
 test("Monerails prêt : les opérateurs activés sont RÉELS, sans aucune variable <OPÉRATEUR>_*", () => {
   const report = describeProviderRails(STAGING_READY);
-  assert.equal(report.mobileMoneyPsp, "monerails");
   assert.deepEqual(report.live.map((r) => r.provider).sort(), ["moov", "mtn", "orange", "wave"]);
   assert.equal(report.ok, true);
   assert.doesNotThrow(() => assertProviderRails(STAGING_READY));
@@ -61,12 +60,17 @@ test("le journal nomme l'exécutant et son état, jamais la clé ni le secret", 
   assert.equal(text.includes("TOPSECRET"), false);
 });
 
-test("MOBILE_MONEY_PSP inconnue : mobile money en défaut, démarrage refusé si activé", () => {
-  const env = { ...STAGING_READY, MOBILE_MONEY_PSP: "monerail" };
+test("sans clé : les opérateurs activés sont en défaut avec UNE cause, démarrage refusé", () => {
+  const env = { ...STAGING_READY };
+  delete env.MONERAILS_API_KEY;
+
   const report = describeProviderRails(env);
-  assert.equal(report.mobileMoneyPsp, null);
   assert.equal(report.ok, false);
-  assert.match(formatProviderRailsReport(report).join("\n"), /MOBILE_MONEY_PSP invalide/);
+  assert.equal(report.broken.length, 2, "orange et wave, activés");
+
+  const text = formatProviderRailsReport(report).join("\n");
+  assert.equal(text.match(/❌/g).length, 1, "une cause commune se dit une fois");
+  assert.match(text, /orange, wave\[mobilemoney\]/);
   assert.throws(() => assertProviderRails(env), { code: "PROVIDER_CONFIG_INVALID" });
 });
 

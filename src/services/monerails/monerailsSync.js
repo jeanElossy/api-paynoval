@@ -28,7 +28,6 @@
 
 const { withCronLock } = require("../cronLock");
 const { WORKERS, declareWorker } = require("../workerMetrics");
-const { resolveMobileMoneyPsp } = require("../../providers/mobileMoneyPsp");
 const { describeMonerails } = require("../../providers/monerails/monerailsClient");
 const {
   ACTIONS,
@@ -224,22 +223,14 @@ function syncDisabledReason(env = process.env) {
     return "MONERAILS_SYNC_WORKER=false";
   }
 
-  let psp;
-  try {
-    psp = resolveMobileMoneyPsp(env);
-  } catch {
-    return "MOBILE_MONEY_PSP invalide";
-  }
-  if (psp !== "monerails") return `MOBILE_MONEY_PSP=${psp}`;
-
   if (!describeMonerails(env).apiReady) return "API Monerails non prête";
 
   return null;
 }
 
 /**
- * Démarre la reprise. ACTIVE dès que Monerails exécute le mobile money et que
- * son API est prête — interrupteur : `MONERAILS_SYNC_WORKER=false`.
+ * Démarre la reprise. ACTIVE dès que l'API Monerails est prête — interrupteur :
+ * `MONERAILS_SYNC_WORKER=false`.
  *
  * Pourquoi active par défaut, à la différence de `settlementReplay` : le rejeu
  * rejoue des rappels stockés, une situation d'exception ; la reprise est le
@@ -255,21 +246,11 @@ function startMonerailsSyncWorker({
   const reason = syncDisabledReason(env);
 
   if (reason) {
-    const psp = (() => {
-      try {
-        return resolveMobileMoneyPsp(env);
-      } catch {
-        return null;
-      }
-    })();
-    const line =
-      `[monerails-sync] reprise INACTIVE (${reason})` +
-      (psp === "monerails"
-        ? " — CONSÉQUENCE : un ordre mobile money à l'issue inconnue ou en attente de liquidité " +
-          "restera « en cours », fonds réservés, jusqu'à une intervention."
-        : ".");
-    if (psp === "monerails") logger.warn?.(line);
-    else logger.info?.(line);
+    logger.warn?.(
+      `[monerails-sync] reprise INACTIVE (${reason}) — CONSÉQUENCE : un ordre mobile money à ` +
+        "l'issue inconnue ou en attente de liquidité restera « en cours », fonds réservés, " +
+        "jusqu'à une intervention."
+    );
     declareWorker(WORKERS.MONERAILS_SYNC, { enabled: false, logger });
     return null;
   }

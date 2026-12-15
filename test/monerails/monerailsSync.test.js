@@ -246,11 +246,10 @@ test("orchestration : une erreur sur une transaction n'arrête pas les autres", 
   assert.equal(calls.settle[0].transactionId, "b");
 });
 
-test("démarrage : active si Monerails exécute et que l'API est prête ; sinon la raison est dite", () => {
+test("démarrage : active dès que l'API Monerails est prête ; sinon la raison est dite", () => {
   const ready = { APP_ENV: "staging", MONERAILS_API_KEY: "mr_test_" + "a".repeat(24) };
   assert.equal(syncDisabledReason(ready), null);
   assert.equal(syncDisabledReason({ ...ready, MONERAILS_SYNC_WORKER: "false" }), "MONERAILS_SYNC_WORKER=false");
-  assert.equal(syncDisabledReason({ ...ready, MOBILE_MONEY_PSP: "legacy" }), "MOBILE_MONEY_PSP=legacy");
   assert.equal(syncDisabledReason({ APP_ENV: "staging" }), "API Monerails non prête");
 });
 
