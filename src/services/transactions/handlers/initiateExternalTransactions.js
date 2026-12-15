@@ -2,6 +2,7 @@
 "use strict";
 
 const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
+const { assessFirstTransfer, isFirstTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
 const createError = require("http-errors");
 const { USER_MODE_FIELDS, resolveUserMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
@@ -837,6 +838,28 @@ async function initiateOutboundExternal(req, res, next) {
       currencySourceISO,
       currencyTargetISO,
     });
+
+    /**
+     * GARDE-FOU « NOUVEAU NUMÉRO » (décision du 2026-12-15) — premier envoi vers
+     * un numéro jamais payé avec succès par ce compte : plafonné (100 000 F CFA
+     * / 200 $ CA) et confirmé par l'expéditeur (`newRecipientAcknowledged`).
+     * Après le prix (montant débité connu), AVANT la réservation : un refus ne
+     * bloque rien. Transferts vers un tiers seulement (le lien de réclamation
+     * porte le numéro) ; le retrait vers soi n'est pas concerné.
+     */
+    if (claimPhoneE164 && flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT) {
+      const isFirstTransfer = await isFirstTransferToRecipient({
+        senderId: senderUser._id,
+        mode: resolveUserMode(senderUser),
+        phoneE164: claimPhoneE164,
+      });
+      assessFirstTransfer({
+        isFirstTransfer,
+        amount: pricingCtx.amountSourceStd,
+        currency: currencySourceISO,
+        acknowledged: body.newRecipientAcknowledged === true,
+      });
+    }
 
     const reference = sanitize(body.reference) || (await generateTransactionRef());
     const securityAnswerHash = avecQuestion ? hashSecurityAnswer(aRaw) : null;

@@ -74,6 +74,10 @@ const schema = new mongoose.Schema(
 
 schema.index({ transaction: 1 }, { unique: true });
 schema.index({ tokenHash: 1 }, { unique: true });
+// Garde-fou « nouveau numéro » (2026-12-15) : ce compte a-t-il déjà payé ce
+// numéro ? (`services/payoutRecipients/newRecipientGuard.js`). Index à poser
+// par `npm run indexes:apply` — le démarrage le signale tant qu'il manque.
+schema.index({ sender: 1, mode: 1, recipientPhoneE164: 1 }, { name: "claim_sender_recipient_phone" });
 
 schema.pre("validate", function (next) {
   // Un code en clair n'a rien à faire sur un lien qui porte de l'argent réel.
