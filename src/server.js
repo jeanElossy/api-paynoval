@@ -134,6 +134,7 @@ const {
 const {
   startSettlementReplayWorker,
 } = require("./services/settlement/settlementReplay");
+const { startMonerailsSyncWorker } = require("./services/monerails/monerailsSync");
 const {
   checkCriticalIndexes,
   formatCriticalIndexesReport,
@@ -1052,6 +1053,7 @@ let autoCancelWorker = null;
 let sandboxSettlementWorker = null;
 let reconciliationWorker = null;
 let settlementReplayWorker = null;
+let monerailsSyncWorker = null;
 let referralOutboxWorker = null;
 let eventRelay = null;
 let busHealthMonitor = null;
@@ -1990,6 +1992,18 @@ async function bootstrap() {
      */
     settlementReplayWorker = startSettlementReplayWorker();
 
+    /**
+     * REPRISE DES ORDRES MONERAILS (2026-12-14) — `services/monerails/monerailsSync.js`.
+     * Active dès que Monerails exécute le mobile money et que son API est prête ;
+     * le démarrage dit sinon pourquoi elle ne tourne pas, et la conséquence.
+     * Interrupteur : `MONERAILS_SYNC_WORKER=false`.
+     */
+    try {
+      monerailsSyncWorker = startMonerailsSyncWorker();
+    } catch (err) {
+      logger.error(`❌ Reprise Monerails non démarrée : ${err?.message || err}`);
+    }
+
     app.use((_req, res) =>
       res.status(404).json({
         success: false,
@@ -2082,6 +2096,7 @@ const graceful = async (signal) => {
     try {
       reconciliationWorker?.stop?.();
       settlementReplayWorker?.stop?.();
+      monerailsSyncWorker?.stop?.();
     } catch (err) {
       logger.warn("Erreur arrêt worker de réconciliation", {
         message: err?.message || err,

@@ -1,0 +1,267 @@
+"use strict";
+
+/**
+ * Reprise des ordres Monerails : décisions (`monerailsSyncRules.js`) et
+ * orchestration (`monerailsSync.js`), sans base ni réseau.
+ *
+ * Ce qui est figé :
+ *   - une relecture indisponible ne décide RIEN ;
+ *   - un ordre trouvé n'est jamais renvoyé : réglé sur son statut relu ;
+ *   - « non créé » seulement après la grâce, sur une relecture réussie vide ;
+ *   - versement incertain : renvoyé avec la MÊME clé, 3 fois au plus, puis échec ;
+ *   - encaissement incertain : jamais relancé chez le payeur ;
+ *   - liquidité : nouvel essai (clé neuve) toutes les 15 min, échec à 24 h ;
+ *   - tout passe par le moteur de règlement et le chemin d'exécution uniques.
+ */
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+
+const {
+  ACTIONS,
+  TIMINGS,
+  classifyCandidate,
+  decideSyncAction,
+  settlementPayloadFor,
+  failurePayloadFor,
+} = require("../../src/services/monerails/monerailsSyncRules");
+const { syncMonerailsOnce, syncDisabledReason } = require("../../src/services/monerails/monerailsSync");
+
+const T0 = Date.parse("2026-12-14T10:00:00Z");
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+
+function payoutTx(over = {}) {
+  return {
+    _id: "tx1",
+    reference: "PNV-OUT001",
+    flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
+    mode: "live",
+    status: "processing",
+    providerReference: null,
+    providerStatus: "SUBMISSION_UNCERTAIN",
+    metadata: {
+      execution: { submittedAt: new Date(T0).toISOString(), providerResponse: { uncertain: true } },
+    },
+    ...over,
+  };
+}
+
+const found = (status, canonicalStatus, extra = {}) => ({
+  outcome: "ok",
+  found: true,
+  object: { id: "po_1", status, canonicalStatus, amount: 25000, currency: "XOF", failureCode: null, ...extra },
+});
+const notFound = { outcome: "ok", found: false };
+
+/* ── Classement ───────────────────────────────────────────────────────────── */
+
+test("classement : incertain, liquidité, périmé — et ce qui n'est PAS repris", () => {
+  assert.equal(classifyCandidate(payoutTx(), T0).reason, "uncertain");
+
+  const hold = payoutTx({ metadata: { execution: { submittedAt: T0, providerResponse: { liquidityHold: true } } } });
+  assert.equal(classifyCandidate(hold, T0).reason, "liquidity");
+
+  const submitted = payoutTx({ providerReference: "po_1", metadata: { execution: { submittedAt: T0 } } });
+  assert.equal(classifyCandidate(submitted, T0 + 10 * MIN), null, "trop récent pour être périmé");
+  assert.equal(classifyCandidate(submitted, T0 + 31 * MIN).reason, "stale");
+
+  assert.equal(classifyCandidate(payoutTx({ mode: "sandbox" }), T0), null, "simulation : son propre worker");
+  assert.equal(classifyCandidate(payoutTx({ status: "confirmed" }), T0), null);
+  assert.equal(classifyCandidate(payoutTx({ flow: "PAYNOVAL_INTERNAL_TRANSFER" }), T0), null);
+  assert.equal(
+    classifyCandidate(payoutTx({ providerStatus: "AWAITING_RECIPIENT_CLAIM" }), T0),
+    null,
+    "un transfert non réclamé n'est jamais repris"
+  );
+  assert.equal(classifyCandidate(payoutTx({ metadata: {} }), T0), null, "jamais soumis");
+});
+
+/* ── Décisions ────────────────────────────────────────────────────────────── */
+
+const decide = (tx, retrieval, now) =>
+  decideSyncAction({ tx, candidate: classifyCandidate(tx, now), retrieval, now });
+
+test("relecture indisponible : on ne décide RIEN", () => {
+  const d = decide(payoutTx(), { outcome: "uncertain" }, T0 + 2 * HOUR);
+  assert.equal(d.action, ACTIONS.WAIT);
+});
+
+test("ordre trouvé : réglé sur son statut relu, jamais renvoyé", () => {
+  assert.equal(decide(payoutTx(), found("succeeded", "completed"), T0 + HOUR).action, ACTIONS.SETTLE);
+  assert.equal(decide(payoutTx(), found("failed", "failed"), T0 + HOUR).action, ACTIONS.SETTLE);
+  assert.equal(decide(payoutTx(), found("processing", "processing"), T0 + HOUR).action, ACTIONS.RECORD);
+});
+
+test("deux ordres pour une référence : signalé, jamais tranché", () => {
+  const d = decide(payoutTx(), { outcome: "ok", found: true, multiple: true, objects: [] }, T0 + HOUR);
+  assert.deepEqual(d, { action: ACTIONS.ALERT, code: "MONERAILS_DUPLICATE_ORDERS" });
+});
+
+test("versement incertain introuvable : grâce, puis renvoi MÊME clé, 3 fois, puis échec", () => {
+  assert.equal(decide(payoutTx(), notFound, T0 + 5 * MIN).action, ACTIONS.WAIT, "délai de grâce");
+
+  const resubmit = decide(payoutTx(), notFound, T0 + 11 * MIN);
+  assert.equal(resubmit.action, ACTIONS.RESUBMIT);
+  assert.equal(resubmit.attempt, 1, "même essai ⇒ même clé d'idempotence");
+
+  const exhausted = payoutTx({
+    metadata: {
+      execution: { submittedAt: T0, providerResponse: { uncertain: true } },
+      monerailsSync: { resubmits: TIMINGS.maxResubmits, lastAttemptAt: new Date(T0) },
+    },
+  });
+  assert.deepEqual(decide(exhausted, notFound, T0 + HOUR), { action: ACTIONS.FAIL, code: "PAYOUT_NOT_CREATED" });
+});
+
+test("encaissement incertain introuvable : JAMAIS relancé chez le payeur, échec après la grâce", () => {
+  const tx = payoutTx({ flow: "MOBILEMONEY_COLLECTION_TO_PAYNOVAL" });
+  assert.deepEqual(decide(tx, notFound, T0 + 11 * MIN), { action: ACTIONS.FAIL, code: "COLLECTION_NOT_CREATED" });
+});
+
+test("liquidité : nouvel essai à clé NEUVE toutes les 15 min, échec et remboursement à 24 h", () => {
+  const hold = (sync = {}) =>
+    payoutTx({
+      metadata: {
+        providerAttempt: 2,
+        execution: { submittedAt: new Date(T0 + 3 * HOUR), providerResponse: { liquidityHold: true } },
+        monerailsSync: { holdSince: new Date(T0), ...sync },
+      },
+    });
+
+  const wait = decide(hold({ lastAttemptAt: new Date(T0 + 3 * HOUR) }), notFound, T0 + 3 * HOUR + 5 * MIN);
+  assert.equal(wait.action, ACTIONS.WAIT);
+
+  const retry = decide(hold({ lastAttemptAt: new Date(T0 + 3 * HOUR) }), notFound, T0 + 3 * HOUR + 16 * MIN);
+  assert.equal(retry.action, ACTIONS.RETRY);
+  assert.equal(retry.attempt, 3, "essai + 1 ⇒ nouvelle clé");
+
+  // Le début de l'attente est figé : un essai récent ne le repousse pas.
+  const timeout = decide(hold({ lastAttemptAt: new Date(T0 + 23 * HOUR) }), notFound, T0 + 24 * HOUR);
+  assert.deepEqual(
+    { action: timeout.action, code: timeout.code },
+    { action: ACTIONS.FAIL, code: "PAYOUT_LIQUIDITY_TIMEOUT" }
+  );
+});
+
+test("ordre périmé : relu par identifiant ; introuvable = anomalie, bloqué 72 h = anomalie", () => {
+  const stale = payoutTx({ providerReference: "po_1", metadata: { execution: { submittedAt: T0 } } });
+  assert.equal(decide(stale, { outcome: "refused" }, T0 + HOUR).code, "MONERAILS_ORDER_MISSING");
+  assert.equal(decide(stale, found("processing", "processing"), T0 + HOUR).action, ACTIONS.WAIT);
+  assert.equal(decide(stale, found("processing", "processing"), T0 + 73 * HOUR).code, "MONERAILS_ORDER_STUCK");
+});
+
+test("charges : relecture = montant vérifié ; échec constaté = sans référence prestataire inventée", () => {
+  const settle = settlementPayloadFor(payoutTx(), "payout", found("succeeded", "completed").object);
+  assert.equal(settle.amountVerified, true);
+  assert.equal(settle.providerReference, "po_1");
+  assert.equal(settle.eventId, "monerails-sync:po_1:succeeded");
+
+  const fail = failurePayloadFor(payoutTx(), "PAYOUT_NOT_CREATED");
+  assert.equal(fail.reference, undefined, "sinon le moteur prendrait notre référence pour celle du prestataire");
+  assert.equal(fail.providerReference, undefined);
+  assert.equal(fail.transactionId, "tx1");
+  assert.equal(fail.status, "failed");
+});
+
+/* ── Orchestration ────────────────────────────────────────────────────────── */
+
+function fakeDeps({ txs, retrieval, now = T0 + HOUR, claim = true }) {
+  const calls = { settle: [], execute: [], update: [], retrieve: [] };
+  return {
+    calls,
+    deps: {
+      findCandidates: async () => txs,
+      retrieve: async (args) => {
+        calls.retrieve.push(args);
+        return typeof retrieval === "function" ? retrieval(args) : retrieval;
+      },
+      settle: async (payload) => {
+        calls.settle.push(payload);
+        return { statusCode: 200 };
+      },
+      execute: async (id) => {
+        calls.execute.push(id);
+        return { success: true };
+      },
+      updateSyncState: async (id, set) => {
+        calls.update.push({ id, set });
+        return claim;
+      },
+      now: () => now,
+    },
+  };
+}
+
+test("orchestration : un ordre trouvé est réglé par le MOTEUR, sans renvoi", async () => {
+  const { deps, calls } = fakeDeps({ txs: [payoutTx()], retrieval: found("succeeded", "completed") });
+  const bilan = await syncMonerailsOnce({ deps });
+
+  assert.equal(bilan.settled, 1);
+  assert.equal(calls.settle.length, 1);
+  assert.equal(calls.execute.length, 0);
+  assert.deepEqual(calls.retrieve[0], { kind: "payout", reference: "PNV-OUT001" });
+});
+
+test("orchestration : renvoi seulement si l'état a pu être réservé (transaction toujours en cours)", async () => {
+  const ok = fakeDeps({ txs: [payoutTx()], retrieval: notFound });
+  await syncMonerailsOnce({ deps: ok.deps });
+  assert.equal(ok.calls.execute.length, 1);
+  assert.equal(ok.calls.update[0].set["metadata.monerailsSync.resubmits"], 1);
+
+  const moved = fakeDeps({ txs: [payoutTx()], retrieval: notFound, claim: false });
+  await syncMonerailsOnce({ deps: moved.deps });
+  assert.equal(moved.calls.execute.length, 0, "la transaction a changé d'état : on ne renvoie rien");
+});
+
+test("orchestration : nouvel essai de liquidité = numéro d'essai posé AVANT l'exécution", async () => {
+  const tx = payoutTx({
+    metadata: {
+      execution: { submittedAt: new Date(T0), providerResponse: { liquidityHold: true } },
+    },
+  });
+  const { deps, calls } = fakeDeps({ txs: [tx], retrieval: notFound, now: T0 + 16 * MIN });
+  const bilan = await syncMonerailsOnce({ deps });
+
+  assert.equal(bilan.retried, 1);
+  assert.equal(bilan.liquidityHolds, 1);
+  assert.equal(calls.update[0].set["metadata.providerAttempt"], 2);
+  assert.equal(calls.execute.length, 1);
+});
+
+test("orchestration : une erreur sur une transaction n'arrête pas les autres", async () => {
+  const txs = [payoutTx({ _id: "a", reference: "PNV-A" }), payoutTx({ _id: "b", reference: "PNV-B" })];
+  const { deps, calls } = fakeDeps({
+    txs,
+    retrieval: (args) => {
+      if (args.reference === "PNV-A") throw new Error("boom");
+      return found("succeeded", "completed");
+    },
+  });
+  const bilan = await syncMonerailsOnce({ deps });
+  assert.equal(bilan.errors, 1);
+  assert.equal(bilan.settled, 1);
+  assert.equal(calls.settle[0].transactionId, "b");
+});
+
+test("démarrage : active si Monerails exécute et que l'API est prête ; sinon la raison est dite", () => {
+  const ready = { APP_ENV: "staging", MONERAILS_API_KEY: "mr_test_" + "a".repeat(24) };
+  assert.equal(syncDisabledReason(ready), null);
+  assert.equal(syncDisabledReason({ ...ready, MONERAILS_SYNC_WORKER: "false" }), "MONERAILS_SYNC_WORKER=false");
+  assert.equal(syncDisabledReason({ ...ready, MOBILE_MONEY_PSP: "legacy" }), "MOBILE_MONEY_PSP=legacy");
+  assert.equal(syncDisabledReason({ APP_ENV: "staging" }), "API Monerails non prête");
+});
+
+test("câblage : la reprise n'écrit ni grand livre ni registre des rappels, et démarre avec le service", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../../src/services/monerails/monerailsSync.js"), "utf8");
+  assert.doesNotMatch(src, /ledgerService|LedgerEntry|TxWalletBalance|claimEvent|provider_webhook_events\b.*insert/);
+  assert.match(src, /settleExternalTransaction\(payload\)/);
+  assert.match(src, /submitExternalExecution\(\{/);
+  assert.match(src, /withCronLock\(JOB_NAME/);
+
+  const server = fs.readFileSync(path.join(__dirname, "../../src/server.js"), "utf8");
+  assert.match(server, /monerailsSyncWorker = startMonerailsSyncWorker\(\);/);
+  assert.match(server, /monerailsSyncWorker\?\.stop\?\.\(\);/);
+});
