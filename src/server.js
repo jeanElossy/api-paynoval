@@ -792,7 +792,12 @@ const baseRateLimitConfig = {
        * n'aurait plus de limite du tout — c'est la contrepartie de cette ligne,
        * et `test/collectionIntent.test.js` la verrouille.
        */
-      req.path === "/api/v1/collections/initiate"
+      req.path === "/api/v1/collections/initiate" ||
+      /**
+       * Code du payeur invité (2026-12-14) : même raison, et un plafond PROPRE
+       * par encaissement (`middleware/payerCodeLimiter.js`) le borne ici même.
+       */
+      /^\/api\/v1\/collections\/[^/]+\/payer-code(?:-resend)?$/.test(req.path)
     ) {
       return true;
     }

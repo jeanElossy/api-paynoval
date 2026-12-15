@@ -774,6 +774,11 @@ const requireTransactionEligibility = require("../middleware/requireTransactionE
  */
 const requireProvenUser = require("../middleware/requireProvenUser");
 const requireRole = require("../middleware/requireRole");
+const { payerCodeLimiter } = require("../middleware/payerCodeLimiter");
+const {
+  submitPayerCodeController,
+  resendPayerCodeController,
+} = require("../services/transactions/handlers/payerCode");
 const requestValidator = require("../middleware/requestValidator");
 
 // Même source de vérité que l'authentification interne : voir `sensitiveLimiter`.
@@ -1528,6 +1533,44 @@ router.post(
   ],
   requestValidator,
   asyncHandler(cancelController)
+);
+
+/**
+ * CODE DE VALIDATION DU PAYEUR (2026-12-14) — `handlers/payerCode.js`.
+ *
+ * Dépôt mobile money dont l'opérateur exige un code (`nextAction.type ===
+ * "mobile_money_otp"`). Identité PROUVÉE, propriétaire seul, tentatives
+ * plafonnées par opération. Aucun argent ne bouge ici : le rappel signé de
+ * l'opérateur règle le dépôt. Le code s'appelle `otp` (masqué des journaux).
+ * Un seul segment d'adresse par action : la passerelle relaie
+ * `/transactions/<action>`.
+ */
+const payerCodeOtpValidator = body("otp")
+  .isString()
+  .withMessage("Code invalide : 4 à 8 chiffres")
+  .bail()
+  .trim()
+  .matches(/^\d{4,8}$/)
+  .withMessage("Code invalide : 4 à 8 chiffres");
+
+router.post(
+  "/payer-code",
+  protect,
+  requireProvenUser,
+  payerCodeLimiter("submit"),
+  [txIdValidator, payerCodeOtpValidator],
+  requestValidator,
+  asyncHandler(submitPayerCodeController)
+);
+
+router.post(
+  "/payer-code-resend",
+  protect,
+  requireProvenUser,
+  payerCodeLimiter("resend"),
+  [txIdValidator],
+  requestValidator,
+  asyncHandler(resendPayerCodeController)
 );
 
 /* -------------------------------------------------------------------------- */

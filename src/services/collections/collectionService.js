@@ -45,6 +45,7 @@ const crypto = require("crypto");
 const mongoose = require("mongoose");
 
 const logger = require("../../logger");
+const { sanitizeMobileMoneyNextAction } = require("../transactions/providers/nextAction");
 const { publishDomainEvent } = require("../events/publisher");
 const { getProviderAdapter } = require("../../providers/providerSelector");
 const { getCountryRegion } = require("../transactions/handlers/corridorValidation");
@@ -551,9 +552,7 @@ async function initiateCollection(conn, entree = {}) {
    * https d'un hôte autorisé — jamais le texte libre du prestataire. Non
    * conservé : c'est une consigne du moment, pas un état.
    */
-  const nextAction = accepte && resultat?.nextAction && typeof resultat.nextAction === "object"
-    ? resultat.nextAction
-    : null;
+  const nextAction = accepte ? sanitizeMobileMoneyNextAction(resultat?.nextAction) : null;
 
   return { intent: { ...doc, ...maj }, replayed: false, nextAction };
 }
