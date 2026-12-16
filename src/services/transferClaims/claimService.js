@@ -33,6 +33,8 @@ const { hashSecurityAnswer, verifySecurityAnswerHash } = require("../transaction
 const logger = require("../../utils/logger");
 const rules = require("./claimRules");
 const sms = require("./claimSms");
+const identityRules = require("./recipientIdentityRules");
+const { IDENTITY_STATUSES } = identityRules;
 
 const { CLAIM_STATUSES, CLAIM_MESSAGES, CLAIM_HTTP_STATUS } = rules;
 
@@ -46,7 +48,7 @@ function claimError(code, extra = {}) {
 
 const TX_FIELDS =
   "+securityAnswerHash +securityCode status flow mode sender senderName amount amountTarget currencyTarget " +
-  "localCurrencySymbol senderCurrencySymbol securityQuestion meta reference autoCancelAt";
+  "localCurrencySymbol senderCurrencySymbol securityQuestion meta reference autoCancelAt nameDestinataire";
 
 function decToNumber(value) {
   if (value === null || value === undefined) return null;
@@ -87,7 +89,7 @@ function describeDestination(tx, claim) {
  * réserve les fonds : pas de lien sans réserve, pas de réserve sans lien.
  * Rend le jeton en clair — à envoyer, jamais à stocker.
  */
-async function createClaim({ tx, recipientPhoneE164, session = null }) {
+async function createClaim({ tx, recipientPhoneE164, session = null, identity = null }) {
   const phone = String(recipientPhoneE164 || "");
   if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
     throw createError(400, "Numéro du destinataire invalide.", { code: "RECIPIENT_PHONE_INVALID" });
@@ -107,6 +109,9 @@ async function createClaim({ tx, recipientPhoneE164, session = null }) {
         recipientPhoneE164: phone,
         recipientPhoneLast4: rules.phoneLast4(phone),
         expiresAt: tx.autoCancelAt,
+        identityCheck: identity?.required
+          ? { required: true, reason: identity.reason || null, status: IDENTITY_STATUSES.REQUIRED }
+          : { required: false, reason: null, status: IDENTITY_STATUSES.NOT_REQUIRED },
       },
     ],
     session ? { session } : undefined
@@ -161,6 +166,11 @@ async function inspect(token, { now = Date.now() } = {}) {
     expiresAt: claim.expiresAt,
     attemptsLeft: Math.max(0, rules.MAX_FAILED_ATTEMPTS - Number(claim.failedAttempts || 0)),
     sandbox: claim.mode === "sandbox",
+    identity: {
+      required: claim.identityCheck?.required === true,
+      status: claim.identityCheck?.status || IDENTITY_STATUSES.NOT_REQUIRED,
+      proofsVerified: Boolean(claim.proofsVerifiedAt),
+    },
   };
 }
 
@@ -295,6 +305,31 @@ async function claim({ token, answer, code, now = Date.now() }) {
     throw claimError(attemptsLeft ? "CLAIM_PROOF_INVALID" : "CLAIM_LOCKED", { attemptsLeft });
   }
 
+  /**
+   * IDENTITÉ EXIGÉE (2026-12-15) : les preuves sont bonnes, mais l'argent ne
+   * part qu'après la vérification d'identité. Le code est consommé (il ne
+   * resservira pas) ; la page enchaîne sur `/identity/start`.
+   */
+  if (doc.identityCheck?.required === true && doc.identityCheck?.status !== IDENTITY_STATUSES.APPROVED) {
+    await ClaimModel().updateOne(
+      { _id: doc._id, status: CLAIM_STATUSES.OPEN },
+      { $set: { proofsVerifiedAt: new Date(now), otpHash: null, sandboxOtp: null } }
+    );
+    return {
+      claimed: false,
+      identityRequired: true,
+      identityStatus: doc.identityCheck?.status || IDENTITY_STATUSES.REQUIRED,
+    };
+  }
+
+  return lockAndRelease({ doc, tx, now });
+}
+
+/**
+ * LE VERROU puis le versement — UN seul chemin, que la réclamation passe ou non
+ * par la vérification d'identité.
+ */
+async function lockAndRelease({ doc, tx, now }) {
   const locked = await runtime.Transaction.updateOne(
     {
       _id: doc.transaction,
@@ -414,8 +449,149 @@ async function sandboxAnswerAsRecipient({ transactionId, senderId, answer, now =
   return claim({ token, answer, code, now });
 }
 
+/* ── Identité du destinataire (2026-12-15) ─────────────────────────────── */
+
+function identityLevelName(env = process.env) {
+  return String(env.SUMSUB_RECIPIENT_LEVEL_NAME || "").trim();
+}
+
+/** La vérification d'identité peut-elle fonctionner en réel ? PUR. */
+function identityConfigured(env = process.env) {
+  const { credentials } = require("../sumsub/sumsubClient");
+  return Boolean(credentials(env) && identityLevelName(env));
+}
+
+function sumsubDeps() {
+  return require("../sumsub/sumsubClient");
+}
+
+async function loadIdentityClaim(token, now) {
+  const query = rules.isWellFormedToken(token)
+    ? ClaimModel().findOne({ tokenHash: rules.hashClaimToken(token) }).select("+identityCheck.applicantId")
+    : null;
+  const doc = query ? await query.lean() : null;
+  if (!doc) throw claimError("CLAIM_NOT_FOUND");
+  const tx = await loadTx(doc);
+  const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now });
+  if (blocker) throw claimError(blocker);
+  if (doc.identityCheck?.required !== true) throw claimError("IDENTITY_NOT_REQUIRED");
+  return { doc, tx };
+}
+
+/**
+ * Ouvre la vérification : crée (une fois) le demandeur Sumsub, puis rend un
+ * jeton COURT pour le SDK web de la page. Exige des preuves récentes.
+ */
+async function startIdentity({ token, now = Date.now(), env = process.env, deps = sumsubDeps() }) {
+  const { doc, tx } = await loadIdentityClaim(token, now);
+
+  const proofsAt = doc.proofsVerifiedAt ? new Date(doc.proofsVerifiedAt).getTime() : 0;
+  if (!proofsAt || now - proofsAt > identityRules.IDENTITY_PROOF_WINDOW_MS) throw claimError("IDENTITY_PROOFS_REQUIRED");
+
+  // Simulation : aucune pièce réelle, aucun appel ; l'identité est tenue pour
+  // vérifiée (comptes de simulation seulement, jamais en réel).
+  if (doc.mode === "sandbox") {
+    await ClaimModel().updateOne(
+      { _id: doc._id },
+      { $set: { "identityCheck.status": IDENTITY_STATUSES.APPROVED, "identityCheck.decidedAt": new Date(now) } }
+    );
+    return { sandbox: true, accessToken: null };
+  }
+
+  if (!identityConfigured(env)) throw claimError("IDENTITY_UNAVAILABLE");
+  const levelName = identityLevelName(env);
+  const externalUserId = `claim-${String(doc._id)}`;
+
+  let applicantId = doc.identityCheck?.applicantId || null;
+  try {
+    if (!applicantId) {
+      const created = await deps.createApplicant({
+        externalUserId,
+        levelName,
+        fixedInfo: identityRules.fixedInfoFor(tx?.nameDestinataire),
+        env,
+      });
+      applicantId = String(created?.id || "");
+      if (!applicantId) throw new Error("SUMSUB_APPLICANT_ID_MISSING");
+      await ClaimModel().updateOne(
+        { _id: doc._id },
+        {
+          $set: {
+            "identityCheck.applicantId": applicantId,
+            "identityCheck.status": IDENTITY_STATUSES.PENDING,
+            "identityCheck.startedAt": new Date(now),
+          },
+        }
+      );
+    }
+    const sdk = await deps.createSdkAccessToken({ userId: externalUserId, levelName, ttlInSecs: 600, env });
+    if (!sdk?.token) throw new Error("SUMSUB_SDK_TOKEN_MISSING");
+    return { sandbox: false, accessToken: String(sdk.token), expiresInSec: 600 };
+  } catch (err) {
+    logger.error("[claim-identity] ouverture impossible", {
+      claimId: String(doc._id),
+      errorCode: err?.code || null,
+      providerStatus: err?.providerStatus || null,
+    });
+    throw claimError("IDENTITY_UNAVAILABLE");
+  }
+}
+
+/**
+ * Relit la décision chez Sumsub (elle fait foi) et agit : VALIDÉE + nom
+ * concordant ⇒ verrou puis versement ; rejetée ⇒ lien bloqué, l'expéditeur
+ * peut annuler (fonds rendus) ; doute ⇒ revue, rien ne part.
+ */
+async function completeIdentity({ token, now = Date.now(), env = process.env, deps = sumsubDeps() }) {
+  const { doc, tx } = await loadIdentityClaim(token, now);
+  if (!doc.proofsVerifiedAt) throw claimError("IDENTITY_PROOFS_REQUIRED");
+
+  let decision = doc.identityCheck?.status;
+
+  if (decision !== IDENTITY_STATUSES.APPROVED) {
+    const applicantId = doc.identityCheck?.applicantId;
+    if (!applicantId) return { claimed: false, identityStatus: doc.identityCheck?.status || IDENTITY_STATUSES.REQUIRED };
+
+    let status;
+    let applicant = null;
+    try {
+      status = await deps.getApplicantStatus({ applicantId, env });
+      if (String(status?.reviewResult?.reviewAnswer || "").toUpperCase() === "GREEN") {
+        applicant = await deps.getApplicantData({ applicantId, env });
+      }
+    } catch (err) {
+      logger.warn("[claim-identity] relecture impossible", {
+        claimId: String(doc._id),
+        providerStatus: err?.providerStatus || null,
+      });
+      return { claimed: false, identityStatus: doc.identityCheck?.status || IDENTITY_STATUSES.PENDING };
+    }
+
+    const nameMatches = applicant ? identityRules.namesMatch(tx?.nameDestinataire, identityRules.documentNamesOf(applicant)) : null;
+    decision = identityRules.identityDecision({ status, nameMatches });
+
+    const set = { "identityCheck.status": decision };
+    if (decision !== IDENTITY_STATUSES.PENDING) set["identityCheck.decidedAt"] = new Date(now);
+    if (decision === IDENTITY_STATUSES.REJECTED) {
+      set.status = CLAIM_STATUSES.LOCKED;
+      set.lockedAt = new Date(now);
+    }
+    await ClaimModel().updateOne({ _id: doc._id, status: CLAIM_STATUSES.OPEN }, { $set: set });
+
+    logger.info("[claim-identity] décision relue", { claimId: String(doc._id), decision, nameMatches });
+
+    if (decision === IDENTITY_STATUSES.REJECTED) throw claimError("IDENTITY_REJECTED");
+    if (decision !== IDENTITY_STATUSES.APPROVED) return { claimed: false, identityStatus: decision };
+  }
+
+  return lockAndRelease({ doc, tx, now });
+}
+
 module.exports = {
   createClaim,
+  startIdentity,
+  completeIdentity,
+  identityConfigured,
   sendLinkAfterCommit,
   inspect,
   requestCode,

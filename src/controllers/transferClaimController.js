@@ -45,4 +45,18 @@ const refuse = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await claimService.refuse({ token: token(req), code: String(req.body?.code || "") }) });
 });
 
-module.exports = { inspect, requestCode, claim, refuse };
+/**
+ * Identité du destinataire (2026-12-15) : ouverture (jeton court du SDK) et
+ * relecture de la décision. Le jeton du lien est le seul champ lu.
+ */
+const startIdentity = asyncHandler(async (req, res) => {
+  noStore(res);
+  res.json({ success: true, data: await claimService.startIdentity({ token: token(req) }) });
+});
+
+const completeIdentity = asyncHandler(async (req, res) => {
+  noStore(res);
+  res.json({ success: true, data: await claimService.completeIdentity({ token: token(req) }) });
+});
+
+module.exports = { inspect, requestCode, claim, refuse, startIdentity, completeIdentity };

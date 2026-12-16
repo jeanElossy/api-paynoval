@@ -1566,6 +1566,21 @@ async function bootstrap() {
     }
 
     try {
+      // Identité du destinataire à la réclamation (2026-12-15) : prête, ou la conséquence.
+      if (require("./services/transferClaims/claimService").identityConfigured()) {
+        logger.info("[claim-identity] vérification du destinataire ACTIVE (Sumsub, pièce + selfie).");
+      } else {
+        logger.warn(
+          "[claim-identity] vérification du destinataire INACTIVE (SUMSUB_APP_TOKEN / SUMSUB_SECRET_KEY / " +
+            "SUMSUB_RECIPIENT_LEVEL_NAME) — CONSÉQUENCE : un transfert réel qui l'exige (premier envoi vers un " +
+            "numéro, ou dès 200 000 F CFA / 400 $ CA) est REFUSÉ avant toute réservation."
+        );
+      }
+    } catch (err) {
+      logger.error(`❌ Annonce de la vérification du destinataire impossible : ${err?.message || err}`);
+    }
+
+    try {
       /**
        * Règle B.6 : la vérification du nom du titulaire (2026-12-12). Le mobile
        * money réel passe par Monerails (2026-12-14), qui ne l'offre pas : on le
