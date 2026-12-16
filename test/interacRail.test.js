@@ -111,3 +111,18 @@ test("garde Interac : réel REFUSÉ, simulation ouverte, autres flux non concern
   assert.doesNotThrow(() => _assertInteracOpenFor("PAYNOVAL_TO_MOBILEMONEY_PAYOUT", { mode: "live" }));
 });
 
+
+test("prix : DEPOSIT_INTERAC_CA et WITHDRAW_INTERAC_CA (méthode INTERAC, CAD, Canada) ; aucun transfert Interac", () => {
+  const { construireGrille } = require("../src/services/pricing/corridorGrid");
+  const { validateProposedRule } = require("../src/services/pricing/ruleValidation");
+  const interac = construireGrille().filter((r) => r.scope.method === "INTERAC");
+  assert.deepEqual(interac.map((r) => r.code).sort(), ["DEPOSIT_INTERAC_CA", "WITHDRAW_INTERAC_CA"]);
+  for (const r of interac) {
+    assert.equal(r.scope.provider, "interac");
+    assert.equal(r.scope.fromCurrency, "CAD");
+    assert.notEqual(r.scope.txType, "TRANSFER");
+    assert.equal(validateProposedRule(r).ok !== false, true, r.code);
+  }
+  const engine = require("../src/services/pricing/pricingEngine");
+  if (typeof engine.normalizeMethod === "function") assert.equal(engine.normalizeMethod("interac"), "INTERAC");
+});

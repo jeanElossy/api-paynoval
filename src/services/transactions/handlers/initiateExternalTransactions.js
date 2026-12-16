@@ -283,6 +283,8 @@ function normalizeMethodForPricing(body = {}, provider = "") {
 
   if (methodType === "internal") return "INTERNAL";
   if (methodType === "visa" || methodType === "card") return "VISA";
+  // Virement Interac (2026-12-16) : la méthode suit le prestataire, jamais deviné autrement.
+  if (methodType === "interac" || String(provider || "").toLowerCase() === "interac") return "INTERAC";
 
   if (
     [

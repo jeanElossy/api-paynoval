@@ -120,6 +120,9 @@ const AML_SINGLE_TX_LIMITS = Object.freeze({
     NGN: 800_000, GHS: 16_000, INR: 120_000,
     CNY: 12_000, JPY: 200_000, BRL: 4_000, ZAR: 32_000,
   }),
+  // Virement Interac (2026-12-16) : CAD seulement. PROVISOIRE — ordre de grandeur
+  // des plafonds bancaires canadiens, à valider par la conformité.
+  interac: Object.freeze({ CAD: 3_000 }),
 });
 
 /** Plafonds AML journaliers (cumul glissant 24 h), en unité de la devise. */
@@ -142,6 +145,7 @@ const AML_DAILY_LIMITS = Object.freeze({
     NGN: 2_000_000, GHS: 40_000, INR: 300_000,
     CNY: 30_000, JPY: 500_000, BRL: 10_000, ZAR: 80_000,
   }),
+  interac: Object.freeze({ CAD: 5_000 }),
 });
 
 /**
@@ -154,6 +158,7 @@ const LIMIT_PROVENANCE = Object.freeze({
   paynoval: "policy",
   mobilemoney: "policy",
   card: "inherited:card-family",
+  interac: "provisional:bank-e-transfer-range",
 });
 
 /** Les rails qui portent une politique AML. Tout autre valeur est REFUSÉE. */

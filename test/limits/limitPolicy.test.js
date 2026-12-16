@@ -21,7 +21,11 @@ const limit = { operation: "WITHDRAW", rail: "mobilemoney", currency: "XOF", per
 
 test("the defaults are valid and cover every operation × rail of V1", () => {
   assert.deepEqual(validatePolicy(DEFAULT_LIMITS), []);
-  for (const op of OPERATIONS) for (const rail of RAILS_BY_OPERATION[op]) assert.ok(DEFAULT_LIMITS[op][rail].XOF);
+  // Interac : CAD seulement (2026-12-16) ; les autres rails couvrent le XOF.
+  for (const op of OPERATIONS) {
+    for (const rail of RAILS_BY_OPERATION[op]) assert.ok(DEFAULT_LIMITS[op][rail][rail === "interac" ? "CAD" : "XOF"], `${op}/${rail}`);
+  }
+  assert.equal(RAILS_BY_OPERATION.TRANSFER.includes("interac"), false, "jamais de transfert à un tiers par Interac");
 });
 
 test("the defaults keep the historical AML figures; 30 days is announced as provisional", () => {

@@ -31,8 +31,9 @@ const OPERATIONS = Object.freeze(["DEPOSIT", "WITHDRAW", "TRANSFER"]);
 
 /** Les rails qu'une opération emprunte (périmètre V1). */
 const RAILS_BY_OPERATION = Object.freeze({
-  DEPOSIT: Object.freeze(["mobilemoney", "card"]),
-  WITHDRAW: Object.freeze(["mobilemoney", "card"]),
+  // Interac (2026-12-16) : dépôt et retrait seulement, jamais un transfert.
+  DEPOSIT: Object.freeze(["mobilemoney", "card", "interac"]),
+  WITHDRAW: Object.freeze(["mobilemoney", "card", "interac"]),
   TRANSFER: Object.freeze(["paynoval", "mobilemoney", "card"]),
 });
 
@@ -49,6 +50,7 @@ function catalogRail(value) {
   if (["paynoval", "internal", "wallet"].includes(s)) return "paynoval";
   if (["mobilemoney", "mobile_money", "mobile-money", "momo"].includes(s)) return "mobilemoney";
   if (["card", "visa", "visa_direct", "visadirect", "visa-direct", "mastercard"].includes(s)) return "card";
+  if (["interac", "e_transfer", "e-transfer", "etransfer"].includes(s)) return "interac";
   return null;
 }
 

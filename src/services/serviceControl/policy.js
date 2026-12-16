@@ -99,7 +99,8 @@ const FEATURE_GROUPS = Object.freeze(
   ).sort()
 );
 
-const PROVIDERS = Object.freeze(["wave", "orange", "mtn", "moov", "card"]);
+// `interac` (2026-12-16) : dépôt et retrait au Canada, pilotable comme les autres.
+const PROVIDERS = Object.freeze(["wave", "orange", "mtn", "moov", "card", "interac"]);
 
 /**
  * V1 account countries + mobile money destinations (Tx-Core COUNTRY_RULES):
@@ -632,6 +633,9 @@ const OPERATOR_ALIASES = Object.freeze({
   visa: "card",
   visa_direct: "card",
   mastercard: "card",
+  interac: "interac",
+  "e-transfer": "interac",
+  e_transfer: "interac",
 });
 
 /** Operator / provider name → catalogue provider key, or null. */
@@ -695,7 +699,11 @@ function featuresForFlow(flow, operationType) {
       return ["money.transfer.internal"];
     case "MOBILEMONEY_COLLECTION_TO_PAYNOVAL":
     case "CARD_TOPUP_TO_PAYNOVAL":
+    case "INTERAC_COLLECTION_TO_PAYNOVAL":
       return ["money.deposit"];
+    // Interac : retrait vers SES coordonnées seulement, jamais un transfert (2026-12-16).
+    case "PAYNOVAL_TO_INTERAC_PAYOUT":
+      return ["money.withdraw"];
     case "PAYNOVAL_TO_MOBILEMONEY_PAYOUT":
       return featuresForMoneyOperation({ funds: "paynoval", destination: "mobilemoney", txType: t });
     case "PAYNOVAL_TO_CARD_PAYOUT":

@@ -75,12 +75,14 @@ function normalizeMethod(v) {
   const raw = upper(v);
   if (!raw || raw === "ALL") return "";
 
-  if (["MOBILEMONEY", "BANK", "CARD", "INTERNAL"].includes(raw)) return raw;
+  if (["MOBILEMONEY", "BANK", "CARD", "INTERNAL", "INTERAC"].includes(raw)) return raw;
 
   const low = lower(v);
   if (["mobilemoney", "mobile_money", "mm"].includes(low)) return "MOBILEMONEY";
   if (["bank", "wire", "virement"].includes(low)) return "BANK";
   if (["card", "visa", "mastercard"].includes(low)) return "CARD";
+  // Virement Interac (2026-12-16).
+  if (["interac", "e_transfer", "e-transfer", "etransfer"].includes(low)) return "INTERAC";
   if (["internal", "wallet", "paynoval"].includes(low)) return "INTERNAL";
 
   return raw;

@@ -59,7 +59,7 @@ const fxRuleSchema = new mongoose.Schema(
       default: "",
       trim: true,
       uppercase: true,
-      enum: ["MOBILEMONEY", "CARD", "INTERNAL", ""],
+      enum: ["MOBILEMONEY", "CARD", "INTERNAL", "INTERAC", ""],
       index: true,
     },
 

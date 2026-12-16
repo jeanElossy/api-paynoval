@@ -45,6 +45,7 @@ function railOfTransaction(tx = {}) {
   const flow = String(tx.flow || "").toUpperCase();
   if (flow.includes("MOBILEMONEY")) return "mobilemoney";
   if (flow.includes("CARD")) return "card";
+  if (flow.includes("INTERAC")) return "interac";
   if (flow === "PAYNOVAL_INTERNAL_TRANSFER") return "paynoval";
   return null;
 }

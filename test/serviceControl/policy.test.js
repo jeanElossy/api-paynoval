@@ -17,7 +17,7 @@ const path = require("node:path");
 const policy = require("../../src/services/serviceControl/policy");
 const { NOW, VECTORS, FEATURE_MAPPING, VERSION_VECTORS } = require("../fixtures/serviceControlVectors");
 
-const POLICY_SHA256 = "5fb64c9daa9fb0090e60a9a797a89ffb4a50160c8a8dac81cd7655d5800df1af";
+const POLICY_SHA256 = "1197e322acecadb523d8792af14128cef8bc7f0aa7a44c36b5bea6120b4d05e6";
 const VECTORS_SHA256 = "215d2429a46adcd83419c013a27e72463aed05718f6abb9b4200130fb46bed13";
 
 const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
@@ -70,4 +70,11 @@ test("flows map to the same features as their operation", () => {
   assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_MOBILEMONEY_PAYOUT", "WITHDRAW"), ["money.withdraw"]);
   assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_CARD_PAYOUT", "TRANSFER"), ["money.transfer.card"]);
   assert.equal(policy.featuresForFlow("UNKNOWN_FLOW").length, 5);
+});
+
+test("Interac (2026-12-16) : prestataire pilotable ; dépôt = « dépôt », retrait = « retrait », jamais un transfert", () => {
+  assert.equal(policy.normalizeProvider("interac"), "interac");
+  assert.deepEqual(policy.featuresForFlow("INTERAC_COLLECTION_TO_PAYNOVAL"), ["money.deposit"]);
+  assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT", "TRANSFER"), ["money.withdraw"]);
+  assert.deepEqual(policy.featuresForMoneyOperation({ funds: "interac", destination: "paynoval" }), ["money.deposit"]);
 });
