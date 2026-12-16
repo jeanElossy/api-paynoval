@@ -142,6 +142,13 @@ const WORKERS = Object.freeze({
    * réservés, sans que rien d'autre ne le dise.
    */
   MONERAILS_SYNC: "monerails-sync",
+
+  /**
+   * Détection des télévirements internationaux à déclarer à CANAFE (EFTR,
+   * 2026-12-16). S'il s'arrête, aucun télévirement de 10 000 $ CA ou plus n'est
+   * signalé — alors que le délai légal de 5 jours ouvrables court quand même.
+   */
+  REGULATORY_EFTR: "regulatory-eftr",
 });
 
 const KNOWN_WORKERS = Object.freeze(Object.values(WORKERS));

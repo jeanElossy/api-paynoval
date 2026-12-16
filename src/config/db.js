@@ -198,6 +198,8 @@ function registerTransactionModels(conn) {
    */
   require("../models/LimitPolicyVersion")(conn);
   require("../models/RiskPolicyVersion")(conn);
+  // Déclarations réglementaires (EFTR à CANAFE, 2026-12-16) : index unique par obligation.
+  require("../models/RegulatoryReport")(conn);
 
   /**
    * ⚠️ Ces deux modèles étaient chargés dans des `try {} catch {}` VIDES.

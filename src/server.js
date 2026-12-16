@@ -135,6 +135,7 @@ const {
   startSettlementReplayWorker,
 } = require("./services/settlement/settlementReplay");
 const { startMonerailsSyncWorker } = require("./services/monerails/monerailsSync");
+const { startEftrScanWorker } = require("./services/regulatory/eftrScanner");
 const {
   checkCriticalIndexes,
   formatCriticalIndexesReport,
@@ -1059,6 +1060,7 @@ let sandboxSettlementWorker = null;
 let reconciliationWorker = null;
 let settlementReplayWorker = null;
 let monerailsSyncWorker = null;
+let eftrScanWorker = null;
 let referralOutboxWorker = null;
 let eventRelay = null;
 let busHealthMonitor = null;
@@ -2021,6 +2023,17 @@ async function bootstrap() {
       logger.error(`❌ Reprise Monerails non démarrée : ${err?.message || err}`);
     }
 
+    /**
+     * Télévirements internationaux à déclarer à CANAFE (2026-12-16) : détection
+     * en lecture seule, obligations créées pour le back-office (quatre-yeux,
+     * référence officielle). Interrupteur : `REGULATORY_EFTR_WORKER=false`.
+     */
+    try {
+      eftrScanWorker = startEftrScanWorker({ logger });
+    } catch (err) {
+      logger.error(`❌ Détection des déclarations CANAFE non démarrée : ${err?.message || err} — CONSÉQUENCE : aucun télévirement à déclarer n'est signalé.`);
+    }
+
     app.use((_req, res) =>
       res.status(404).json({
         success: false,
@@ -2114,6 +2127,7 @@ const graceful = async (signal) => {
       reconciliationWorker?.stop?.();
       settlementReplayWorker?.stop?.();
       monerailsSyncWorker?.stop?.();
+      eftrScanWorker?.stop?.();
     } catch (err) {
       logger.warn("Erreur arrêt worker de réconciliation", {
         message: err?.message || err,

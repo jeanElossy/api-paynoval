@@ -41,6 +41,7 @@ const {
 const { listAmlLogs } = require("../controllers/internalAdminAmlLogs.controller");
 
 const riskAdmin = require("../controllers/internalAdminRisk.controller");
+const regulatory = require("../controllers/internalAdminRegulatory.controller");
 
 const router = express.Router();
 
@@ -217,6 +218,14 @@ router.get("/internal/admin/reports/period", requireInternalToken, getInternalPe
 router.get("/internal/admin/risk-policy", requireInternalToken, riskAdmin.listRiskPolicies);
 router.post("/internal/admin/risk-policy", requireInternalToken, riskAdmin.proposeRiskPolicy);
 router.post("/internal/admin/risk-policy/:version/:decision", requireInternalToken, riskAdmin.decideRiskPolicy);
+
+// Déclarations réglementaires (télévirements internationaux à CANAFE, 2026-12-16).
+router.get("/internal/admin/regulatory-reports", requireInternalToken, regulatory.list);
+router.get("/internal/admin/regulatory-reports/:id", requireInternalToken, regulatory.get);
+router.post("/internal/admin/regulatory-reports/:id/prepare", requireInternalToken, regulatory.prepare);
+router.post("/internal/admin/regulatory-reports/:id/approve", requireInternalToken, regulatory.approve);
+router.post("/internal/admin/regulatory-reports/:id/reject", requireInternalToken, regulatory.reject);
+router.post("/internal/admin/regulatory-reports/:id/submitted", requireInternalToken, regulatory.submitted);
 router.get("/internal/admin/blacklist", requireInternalToken, riskAdmin.listBlacklist);
 router.post("/internal/admin/blacklist", requireInternalToken, riskAdmin.addBlacklistEntry);
 router.post("/internal/admin/blacklist/:id/deactivate", requireInternalToken, riskAdmin.deactivateBlacklistEntry);

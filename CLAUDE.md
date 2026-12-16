@@ -297,6 +297,17 @@ Plan complet : `../.claude/memory/decisions.md` (« Rail Interac : plan en lots 
 - Restent : lots 2-5 (passerelle, Interac → mobile money, invités du Canada, app) ; la transmission réelle de la question / réponse ou du dépôt automatique Interac attend la spécification.
 - Garde : `test/interacRail.test.js`.
 
+## Déclarations réglementaires CANAFE — depuis le 2026-12-16
+
+Télévirements internationaux à déclarer à CANAFE (EFTR) — sources CANAFE lues le 2026-12-16 : tout télévirement INTERNATIONAL (corridor figé `metadata.corridorLock` : le Canada d'un seul côté) de 10 000 $ CA ou plus, ou plusieurs de moins de 10 000 $ totalisant le seuil en 24 heures consécutives pour le même demandeur OU le même bénéficiaire (règle des 24 h) ; échéance 5 jours ouvrables. Montant en CAD = côté canadien du corridor.
+
+- **Règles pures** `services/regulatory/eftrRules.js` : classement en fermeture (pays, montant CAD, date ou personne illisible ⇒ ANOMALIE, jamais « national » ni « sous le seuil ») ; échéance PRUDENTE (minuit UTC au début du 5e jour ouvrable, jours fériés non retranchés : jamais après l'échéance légale) ; fenêtre de 24 h encore ouverte ⇒ attend le tour suivant ; transaction déjà couverte ⇒ jamais redéclarée ; bénéficiaire en empreinte (numéro ou contact Interac jamais en clair) ; `requesterInfoGaps` (règle du voyage ≥ 1 000 $ CA : ce qui MANQUE au profil, jamais les valeurs).
+- **Détection** `services/regulatory/eftrScanner.js`, worker `regulatory-eftr` toutes les heures sous `withCronLock` : transactions RÉELLES confirmées (ou confirmées puis remboursées) des 7 derniers jours ; crée les obligations par insertion conditionnée (`groupKey` unique) ; ne transmet rien, n'écrit rien d'autre. Journal : nombres seulement (créées, anomalies par code, échues ou à moins de 24 h). Interrupteur `REGULATORY_EFTR_WORKER=false` (annoncé avec sa conséquence).
+- **Modèle** `RegulatoryReport` (`regulatory_reports`, champs de détection immuables, `history` en ajout seul) — index à poser par `npm run indexes:apply`.
+- **Quatre-yeux** `services/regulatory/regulatoryReportService.js` : `pending → prepared` (« à déclarer » ou « non requise », motif ≥ 30 caractères pour « non requise ») `→ approved | not_required` (par une AUTRE personne, tenu aussi dans la mise à jour conditionnelle) `→ submitted` (numéro attribué par CANAFE). Refus ⇒ retour à `pending`. Rôles `compliance` / `superadmin`, auteur transmis par le backend. Routes internes `/internal/admin/regulatory-reports[/:id[/prepare|approve|reject|submitted]]`.
+- Rien n'est transmis automatiquement à CANAFE (dépôt sur le portail officiel, puis référence inscrite). Déclarations d'opération douteuse / biens d'une personne inscrite / CENTIF : dossiers AML du backend.
+- Garde : `test/regulatoryEftr.test.js`.
+
 ## Plafonds par opération — depuis le 2026-10-17
 
 `services/limits/` — ce que font Wise, Revolut et PayPal. Trois plafonds par **opération** (`DEPOSIT`, `WITHDRAW`, `TRANSFER`) × **rail** (`paynoval`, `mobilemoney`, `card`) × **devise** : par opération, sur **24 h glissantes**, sur **30 jours glissants**.
