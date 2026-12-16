@@ -68,7 +68,8 @@ const MARCHES = Object.freeze([
   { pays: "NE", devise: "XOF", zone: "UEMOA", nom: "Niger", compte: false, carte: false, reception: ["mobilemoney"] },
   { pays: "GW", devise: "XOF", zone: "UEMOA", nom: "Guinée-Bissau", compte: false, carte: false, reception: ["mobilemoney"] },
   // `interac` (2026-12-16) : dépôt et retrait par Virement Interac (comptes du Canada, CAD).
-  { pays: "CA", devise: "CAD", zone: "AMNORD", nom: "Canada", compte: true, reception: ["card"], interac: true },
+  // `reception` interac (2026-12-16) : un tiers au Canada reçoit sur son compte bancaire PAR Interac.
+  { pays: "CA", devise: "CAD", zone: "AMNORD", nom: "Canada", compte: true, reception: ["card", "interac"], interac: true },
 ]);
 
 /**
@@ -182,11 +183,13 @@ function reglesTransfertExterne({ feePercent, markupPercent, marches, operateurs
         ? (operateursParPays[pays] || []).map((provider) => ({ method: "MOBILEMONEY", provider, rail: `MOBILEMONEY_${provider.toUpperCase()}` }))
         : []),
       ...(rails.includes("card") ? [{ method: "CARD", provider: OPERATEUR_CARTE, rail: "CARD" }] : []),
+      ...(rails.includes("interac") ? [{ method: "INTERAC", provider: "interac", rail: "INTERAC" }] : []),
     ];
 
     for (const { method, provider, rail } of cibles) {
       // Vers une carte : seulement depuis la devise d'un compte qui a droit à la carte.
-      const sources = method === "CARD" ? devisesCarte(marches) : devises;
+      // Interac : seulement depuis un compte du Canada (CAD) — `validateInteracRail`.
+      const sources = method === "CARD" ? devisesCarte(marches) : method === "INTERAC" ? [vers] : devises;
       for (const de of sources) {
         regles.push({
           name: `Transfert — ${provider} ${nom} (${de} → ${vers})`,

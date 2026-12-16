@@ -2,9 +2,9 @@
 "use strict";
 
 const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
-const { assessFirstTransfer, isFirstTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
+const { assessFirstTransfer, isFirstTransferToRecipient, isFirstInteracTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
 const { identityRequirement } = require("../../transferClaims/recipientIdentityRules");
-const { interacContactOf, INTERAC_FLOWS } = require("../shared/interacContact");
+const { interacContactOf, interacRecipientOf, INTERAC_FLOWS } = require("../shared/interacContact");
 const createError = require("http-errors");
 const { USER_MODE_FIELDS, resolveUserMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
@@ -679,7 +679,14 @@ async function initiateOutboundExternal(req, res, next) {
 
     // Interac (2026-12-16) : retrait vers les coordonnées VÉRIFIÉES du profil, jamais celles du corps.
     assertInteracOpenFor(flow, senderUser);
-    const interacContact = INTERAC_FLOWS.includes(flow) ? interacContactOf(senderUser) : null;
+    // Transfert à un TIERS : son nom et son e-mail / numéro canadien (liste fermée) ;
+    // retrait vers SOI : les coordonnées vérifiées du profil.
+    const isInteracTransfer = flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_INTERAC_PAYOUT && operationType === "TRANSFER";
+    const interacContact = INTERAC_FLOWS.includes(flow)
+      ? isInteracTransfer
+        ? interacRecipientOf(body)
+        : interacContactOf(senderUser)
+      : null;
 
     /**
      * Nom du destinataire d'un versement mobile money (2026-12-15) — exigé par
@@ -760,7 +767,9 @@ async function initiateOutboundExternal(req, res, next) {
      * constructible, on refuse (fermeture) et on ne réserve rien.
      */
     let claimPhoneE164 = null;
-    if (questionExigee) {
+    // Interac à un tiers (2026-12-16) : c'est INTERAC qui prévient et authentifie le
+    // bénéficiaire (question de sécurité ou dépôt automatique) — aucun lien PayNoval.
+    if (questionExigee && !isInteracTransfer) {
       const isCardPayout = flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_CARD_PAYOUT;
       const rawPhone = isCardPayout
         ? body.recipientPhone || body.recipientInfo?.phone || body.beneficiary?.phoneNumber
@@ -870,6 +879,22 @@ async function initiateOutboundExternal(req, res, next) {
      * porte le numéro) ; le retrait vers soi n'est pas concerné.
      */
     let recipientIdentity = null;
+
+    // Garde-fou du premier envoi, version Interac (même plafond, même confirmation).
+    if (isInteracTransfer) {
+      const isFirstTransfer = await isFirstInteracTransferToRecipient({
+        senderId: senderUser._id,
+        mode: resolveUserMode(senderUser),
+        contact: interacContact,
+      });
+      assessFirstTransfer({
+        isFirstTransfer,
+        amount: pricingCtx.amountSourceStd,
+        currency: currencySourceISO,
+        acknowledged: body.newRecipientAcknowledged === true,
+      });
+    }
+
     if (claimPhoneE164 && flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT) {
       const isFirstTransfer = await isFirstTransferToRecipient({
         senderId: senderUser._id,
@@ -1002,7 +1027,7 @@ async function initiateOutboundExternal(req, res, next) {
 
             senderName: senderUser.fullName,
             senderEmail: senderUser.email,
-            nameDestinataire: payoutRecipientName || pickExternalDisplayName(body),
+            nameDestinataire: payoutRecipientName || (isInteracTransfer ? interacContact.name : null) || pickExternalDisplayName(body),
             recipientEmail: pickExternalRecipientEmail(body),
 
             destination: destinationValue,

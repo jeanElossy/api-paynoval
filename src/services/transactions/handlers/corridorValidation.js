@@ -232,7 +232,8 @@ const COUNTRY_RULES = {
     iso: "CA",
     region: "america",
     accountOpening: true,
-    transferPayoutRails: [CARD],
+    // Interac : un tiers au Canada reçoit sur son compte bancaire PAR Interac (2026-12-16).
+    transferPayoutRails: [CARD, INTERAC],
     depositRails: [CARD, INTERAC],
     withdrawRails: [CARD, INTERAC],
     aliases: ["canada", "ca", "can"],
@@ -1066,19 +1067,20 @@ function validateInteracRail({ body = {}, user = null, selectedCountry, currency
     fail(422, "INTERAC_CURRENCY_NOT_SUPPORTED", "Interac fonctionne en dollars canadiens seulement.");
   }
 
+  let operation = "DEPOSIT";
   if (direction === "target") {
-    const txType = String(body.txType || body.transactionType || "").trim().toUpperCase();
-    const action = String(body.action || "").trim().toLowerCase();
-    const isWithdraw = txType ? txType === "WITHDRAW" : action === "withdraw";
-    if (!isWithdraw) {
-      fail(422, "INTERAC_WITHDRAW_ONLY", "Par Interac, vous ne pouvez retirer que vers vos propres coordonnées.");
+    // Retrait vers SOI ou transfert à un TIERS (2026-12-16) : le type est EXIGÉ,
+    // jamais deviné (un « send » sans type ne choisit pas qui reçoit l'argent).
+    operation = String(body.txType || body.transactionType || "").trim().toUpperCase();
+    if (!["WITHDRAW", "TRANSFER"].includes(operation)) {
+      fail(422, "INTERAC_OPERATION_TYPE_REQUIRED", "Précisez s'il s'agit d'un retrait ou d'un transfert.");
     }
   }
 
   return {
     country: "canada",
     currency: "CAD",
-    snapshot: { rail: INTERAC, direction, ownContactOnly: true },
+    snapshot: { rail: INTERAC, direction, operation, ownContactOnly: operation !== "TRANSFER" },
   };
 }
 
@@ -1142,8 +1144,11 @@ function validateOutboundExternalCorridor({
       : flow === "PAYNOVAL_TO_CARD_PAYOUT" || (flow !== "PAYNOVAL_TO_MOBILEMONEY_PAYOUT" && destination === "card")
         ? CARD
         : MOBILE_MONEY;
-  // Interac n'est JAMAIS un transfert à un tiers (`validateInteracRail`).
-  const isWithdrawal = payoutRail === INTERAC || String(body.action || "").trim().toLowerCase() === "withdraw";
+  // Interac : retrait vers soi OU transfert à un tiers, selon le type EXIGÉ (`validateInteracRail`).
+  const isWithdrawal =
+    payoutRail === INTERAC
+      ? target.snapshot?.operation === "WITHDRAW"
+      : String(body.action || "").trim().toLowerCase() === "withdraw";
   assertCountryCapability({
     country: target.country,
     capability: isWithdrawal ? "withdrawRails" : "transferPayoutRails",

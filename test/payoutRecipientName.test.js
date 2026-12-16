@@ -64,7 +64,7 @@ test("câblage : nom résolu AVANT la réservation ; l'exécuteur écarte le tex
   const resolved = outbound.indexOf("resolvePayoutRecipientName({ operationType, body, senderUser })");
   const reserve = outbound.indexOf("await reserveSenderFunds(");
   assert.ok(resolved > 0 && reserve > resolved, "le nom doit être contrôlé avant toute réservation");
-  assert.match(outbound, /nameDestinataire: payoutRecipientName \|\| pickExternalDisplayName\(body\)/);
+  assert.match(outbound, /nameDestinataire: payoutRecipientName \|\| \(isInteracTransfer \? interacContact\.name : null\) \|\| pickExternalDisplayName\(body\)/);
 
   const exec = fs.readFileSync(path.join(SRC, "services/transactions/providers/mobilemoneyExecutor.js"), "utf8");
   assert.match(exec, /name: usableRecipientName\(ext\.recipientName\) \|\| usableRecipientName\(tx\.nameDestinataire\) \|\| null/);

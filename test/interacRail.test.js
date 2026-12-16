@@ -44,12 +44,13 @@ test("flux : retrait vers Interac et dépôt depuis Interac ; prestataire = inte
   assert.equal(exec.provider, "interac");
 });
 
-test("corridor : Canada et CAD seulement ; un TRANSFER par Interac est refusé (retrait vers soi uniquement)", () => {
+test("corridor : Canada et CAD seulement ; retrait vers soi ET transfert à un tiers ; type EXIGÉ", () => {
   const out = (body, u, cur = "CAD") => () =>
     corridor.validateOutboundExternalCorridor({ flow: "PAYNOVAL_TO_INTERAC_PAYOUT", body, senderUser: u, currencySource: cur, currencyTarget: cur });
   assert.equal(codeOf(out({ txType: "WITHDRAW" }, user("Canada", "CAD"))), "ok");
-  assert.equal(codeOf(out({ txType: "TRANSFER" }, user("Canada", "CAD"))), "INTERAC_WITHDRAW_ONLY");
-  assert.equal(codeOf(out({ action: "send" }, user("Canada", "CAD"))), "INTERAC_WITHDRAW_ONLY");
+  // Transfert Interac à un tiers (2026-12-16) : EN PLUS du retrait vers soi.
+  assert.equal(codeOf(out({ txType: "TRANSFER" }, user("Canada", "CAD"))), "ok");
+  assert.equal(codeOf(out({ action: "send" }, user("Canada", "CAD"))), "INTERAC_OPERATION_TYPE_REQUIRED", "jamais deviné");
   assert.equal(codeOf(out({ txType: "WITHDRAW" }, user("Côte d'Ivoire", "XOF"), "XOF")), "INTERAC_NOT_AVAILABLE_FOR_COUNTRY");
   assert.equal(
     codeOf(() => corridor.validateInboundExternalCorridor({ flow: "INTERAC_COLLECTION_TO_PAYNOVAL", body: { txType: "DEPOSIT" }, receiverUser: user("Canada", "CAD"), currencySource: "CAD", currencyTarget: "CAD" })),
@@ -57,7 +58,7 @@ test("corridor : Canada et CAD seulement ; un TRANSFER par Interac est refusé (
   );
   assert.deepEqual(corridor.COUNTRY_RULES.canada.depositRails, ["card", "interac"]);
   assert.deepEqual(corridor.COUNTRY_RULES.canada.withdrawRails, ["card", "interac"]);
-  assert.deepEqual(corridor.COUNTRY_RULES.canada.transferPayoutRails, ["card"], "aucun transfert à un tiers par Interac");
+  assert.deepEqual(corridor.COUNTRY_RULES.canada.transferPayoutRails, ["card", "interac"]);
 });
 
 test("coordonnées : celles du PROFIL, vérifiées seulement ; jamais celles du corps", () => {
@@ -112,17 +113,65 @@ test("garde Interac : réel REFUSÉ, simulation ouverte, autres flux non concern
 });
 
 
-test("prix : DEPOSIT_INTERAC_CA et WITHDRAW_INTERAC_CA (méthode INTERAC, CAD, Canada) ; aucun transfert Interac", () => {
+test("prix : dépôt, retrait ET transfert Interac au Canada (méthode INTERAC, depuis le CAD seulement)", () => {
   const { construireGrille } = require("../src/services/pricing/corridorGrid");
   const { validateProposedRule } = require("../src/services/pricing/ruleValidation");
   const interac = construireGrille().filter((r) => r.scope.method === "INTERAC");
-  assert.deepEqual(interac.map((r) => r.code).sort(), ["DEPOSIT_INTERAC_CA", "WITHDRAW_INTERAC_CA"]);
+  assert.deepEqual(interac.map((r) => r.code).sort(), ["DEPOSIT_INTERAC_CA", "TRANSFER_INTERAC_CA_CAD", "WITHDRAW_INTERAC_CA"]);
   for (const r of interac) {
     assert.equal(r.scope.provider, "interac");
-    assert.equal(r.scope.fromCurrency, "CAD");
-    assert.notEqual(r.scope.txType, "TRANSFER");
+    assert.equal(r.scope.fromCurrency, "CAD", r.code);
     assert.equal(validateProposedRule(r).ok !== false, true, r.code);
   }
   const engine = require("../src/services/pricing/pricingEngine");
   if (typeof engine.normalizeMethod === "function") assert.equal(engine.normalizeMethod("interac"), "INTERAC");
 });
+
+test("transfert Interac à un tiers : nom + e-mail ou numéro CANADIEN, champs nommés seulement", () => {
+  const { interacRecipientOf } = require("../src/services/transactions/shared/interacContact");
+  assert.deepEqual(interacRecipientOf({ interacRecipient: { name: " Marie  Tremblay ", email: "Marie@Exemple.CA" } }), {
+    name: "Marie Tremblay",
+    email: "marie@exemple.ca",
+    phone: null,
+    thirdParty: true,
+  });
+  assert.equal(interacRecipientOf({ interacRecipient: { name: "Marie Tremblay", phone: "+1 (416) 555-1234" } }).phone, "+14165551234");
+  for (const body of [
+    {},
+    { interacRecipient: { name: "M", email: "m@x.ca" } },
+    { interacRecipient: { name: "Marie Tremblay" } },
+    { interacRecipient: { name: "Marie Tremblay", phone: "+2250701020304" } },
+    { interacRecipient: { name: "Marie Tremblay", email: "pas-un-email" } },
+    { interacRecipient: { name: "Marie Tremblay", email: "m@x.ca", phone: "+33123456789" } },
+    { email: "m@x.ca", recipientName: "Marie Tremblay" },
+  ]) {
+    assert.equal(codeOf(() => interacRecipientOf(body)), "INTERAC_RECIPIENT_INVALID", JSON.stringify(body));
+  }
+});
+
+test("transfert Interac à un tiers : premier envoi par e-mail / numéro, aucun lien PayNoval, nom du bénéficiaire versé", async () => {
+  const { isFirstInteracTransferToRecipient } = require("../src/services/payoutRecipients/newRecipientGuard");
+  const seen = [];
+  const deps = (answer) => ({ exists: async (q) => (seen.push(q), answer) });
+  assert.equal(await isFirstInteracTransferToRecipient({ senderId: "u1", mode: "live", contact: { email: "m@x.ca" } }, deps(false)), true);
+  assert.equal(await isFirstInteracTransferToRecipient({ senderId: "u1", mode: "live", contact: { email: "m@x.ca" } }, deps(true)), false);
+  assert.equal(seen[0].status, "confirmed");
+  assert.equal(seen[0].operationType, "TRANSFER");
+  assert.deepEqual(seen[0].$or, [{ "metadata.interacContact.email": "m@x.ca" }]);
+  assert.equal(await isFirstInteracTransferToRecipient({ senderId: "u1", mode: "live", contact: {} }, deps(true)), true);
+
+  const payload = buildInteracPayoutPayload({
+    _id: "t", reference: "r", amountTarget: 50, currencyTarget: "CAD", senderName: "Jean K",
+    metadata: { interacContact: { name: "Marie Tremblay", email: "m@x.ca", thirdParty: true } },
+  });
+  assert.equal(payload.recipient.name, "Marie Tremblay");
+  assert.equal(payload.recipient.thirdParty, true);
+
+  const fs = require("fs");
+  const path = require("path");
+  const src = fs.readFileSync(path.join(__dirname, "../src/services/transactions/handlers/initiateExternalTransactions.js"), "utf8");
+  assert.match(src, /if \(questionExigee && !isInteracTransfer\) \{/, "pas de lien PayNoval : Interac authentifie le bénéficiaire");
+  const out = src.slice(src.indexOf("async function initiateOutboundExternal("));
+  assert.ok(out.indexOf("isFirstInteracTransferToRecipient({") < out.indexOf("await reserveSenderFunds("), "garde-fou avant la réserve");
+});
+
