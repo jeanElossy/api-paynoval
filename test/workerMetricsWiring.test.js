@@ -307,6 +307,9 @@ test("chaque nom du catalogue est réellement employé par un worker", () => {
 
     /** Reprise des ordres Monerails (2026-12-14). */
     [WORKERS.MONERAILS_SYNC]: "services/monerails/monerailsSync.js",
+
+    /** Détection des télévirements à déclarer à CANAFE (2026-12-16). */
+    [WORKERS.REGULATORY_EFTR]: "services/regulatory/eftrScanner.js",
   };
 
   assert.deepEqual(
