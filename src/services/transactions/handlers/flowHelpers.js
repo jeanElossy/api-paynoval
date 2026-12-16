@@ -9,6 +9,10 @@
  */
 
 const createError = require("http-errors");
+// Catalogue UNIQUE des opérateurs mobile money (`monerailsRules`).
+const MOBILE_MONEY_OPERATOR_KEYS = Object.freeze(
+  Object.keys(require("../../../providers/monerails/monerailsRules").MOBILE_MONEY_OPERATOR_CATALOG)
+);
 
 const OUTBOUND_EXTERNAL_FLOWS = Object.freeze({
   PAYNOVAL_TO_MOBILEMONEY_PAYOUT: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
@@ -162,6 +166,11 @@ function normalizeProviderAlias(v) {
   if (["mtn", "mtn_momo", "mtn_money"].includes(s)) return "mtn";
   if (["moov", "moov_money", "flooz"].includes(s)) return "moov";
   if (["wave"].includes(s)) return "wave";
+  // Zone XOF (2026-12-16) : tout nom CANONIQUE du catalogue mobile money vaut pour lui-même.
+  if (MOBILE_MONEY_OPERATOR_KEYS.includes(s)) return s;
+  if (["free_money"].includes(s)) return "free";
+  if (["t_money"].includes(s)) return "tmoney";
+  if (["airtel_money"].includes(s)) return "airtel";
 
   /* « bank » retiré le 2026-09-10 : hors périmètre de lancement. Non
      normalisé, donc non reconnu — il ne peut plus apparier aucun flux. */
@@ -293,7 +302,13 @@ function resolveProviderForFlow(flow, body = {}) {
     flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT ||
     flow === INBOUND_EXTERNAL_FLOWS.MOBILEMONEY_COLLECTION_TO_PAYNOVAL
   ) {
-    if (["orange", "mtn", "moov", "wave"].includes(hinted)) return hinted;
+    /**
+     * Les 14 opérateurs du catalogue (zone XOF, 2026-12-16). Avant : seuls les
+     * quatre historiques survivaient ; « free » devenait « mobilemoney » alors
+     * que le devis verrouillé porte « free » ⇒ `409 QUOTE_MISMATCH` à
+     * l'initiation pour 10 opérateurs sur 14.
+     */
+    if (MOBILE_MONEY_OPERATOR_KEYS.includes(hinted)) return hinted;
     return "mobilemoney";
   }
 

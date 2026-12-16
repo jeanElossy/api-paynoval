@@ -100,7 +100,11 @@ const FEATURE_GROUPS = Object.freeze(
 );
 
 // `interac` (2026-12-16) : dépôt et retrait au Canada, pilotable comme les autres.
-const PROVIDERS = Object.freeze(["wave", "orange", "mtn", "moov", "card", "interac"]);
+// Zone XOF (2026-12-16) : chaque opérateur du catalogue mobile money est pilotable seul.
+const PROVIDERS = Object.freeze([
+  "wave", "orange", "mtn", "moov", "card", "interac",
+  "djamo", "free", "emoney", "celtiis", "coris", "tmoney", "airtel", "amanata", "nita", "zamani",
+]);
 
 /**
  * V1 account countries + mobile money destinations (Tx-Core COUNTRY_RULES):
@@ -636,6 +640,19 @@ const OPERATOR_ALIASES = Object.freeze({
   interac: "interac",
   "e-transfer": "interac",
   e_transfer: "interac",
+  djamo: "djamo",
+  free: "free",
+  free_money: "free",
+  emoney: "emoney",
+  celtiis: "celtiis",
+  coris: "coris",
+  tmoney: "tmoney",
+  t_money: "tmoney",
+  airtel: "airtel",
+  airtel_money: "airtel",
+  amanata: "amanata",
+  nita: "nita",
+  zamani: "zamani",
 });
 
 /** Operator / provider name → catalogue provider key, or null. */
