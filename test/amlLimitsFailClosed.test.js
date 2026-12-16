@@ -50,6 +50,12 @@ test("aucun plafond résolu n'atteint jamais les anciennes valeurs de repli", ()
   // du rail interne ne doit plus les produire par accident en EUR/USD.
   for (const rail of KNOWN_RAILS) {
     for (const devise of ["EUR", "USD", "CAD", "GBP"]) {
+      // Interac ne sert QUE le CAD (2026-12-16) : toute autre devise est REFUSÉE,
+      // jamais remplacée par le plafond d'une autre monnaie.
+      if (rail === "interac" && devise !== "CAD") {
+        assert.throws(() => getSingleTxLimit(rail, devise), (e) => /AML_/.test(e.code), `${rail}/${devise} doit être refusé`);
+        continue;
+      }
       assert.ok(
         getSingleTxLimit(rail, devise) < 1_000_000,
         `${rail}/${devise} rend un plafond de niveau « repli »`
@@ -186,6 +192,8 @@ test("tout alias de rail pointe vers un rail réellement couvert", () => {
   }
 });
 
-test("le périmètre produit est exactement de trois rails", () => {
-  assert.deepEqual(KNOWN_RAILS.slice().sort(), ["card", "mobilemoney", "paynoval"]);
+test("le périmètre produit : trois rails + Interac (dépôt / retrait au Canada, 2026-12-16)", () => {
+  assert.deepEqual(KNOWN_RAILS.slice().sort(), ["card", "interac", "mobilemoney", "paynoval"]);
+  assert.deepEqual(Object.keys(AML_SINGLE_TX_LIMITS.interac), ["CAD"]);
+  assert.match(LIMIT_PROVENANCE.interac, /^provisional:/, "chiffres Interac PROVISOIRES, à valider par la conformité");
 });

@@ -244,6 +244,7 @@ function normalizeMethodValue(v) {
   if (["MOBILEMONEY", "MOBILE_MONEY", "MM"].includes(raw)) return "MOBILEMONEY";
   if (["BANK", "WIRE", "VIREMENT"].includes(raw)) return "BANK";
   if (["CARD", "STRIPE", "VISA"].includes(raw)) return "CARD";
+  if (["INTERAC", "E_TRANSFER", "E-TRANSFER", "ETRANSFER"].includes(raw)) return "INTERAC";
   return raw;
 }
 

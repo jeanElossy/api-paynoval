@@ -57,7 +57,7 @@ const feeSchema = new mongoose.Schema(
       type: String,
       trim: true,
       uppercase: true,
-      enum: ["MOBILEMONEY", "CARD", "INTERNAL", ""],
+      enum: ["MOBILEMONEY", "CARD", "INTERNAL", "INTERAC", ""],
       default: "",
       index: true,
     },

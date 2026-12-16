@@ -67,7 +67,8 @@ const MARCHES = Object.freeze([
   { pays: "ML", devise: "XOF", zone: "UEMOA", nom: "Mali", compte: false, carte: false, reception: ["mobilemoney"] },
   { pays: "NE", devise: "XOF", zone: "UEMOA", nom: "Niger", compte: false, carte: false, reception: ["mobilemoney"] },
   { pays: "GW", devise: "XOF", zone: "UEMOA", nom: "Guinée-Bissau", compte: false, carte: false, reception: ["mobilemoney"] },
-  { pays: "CA", devise: "CAD", zone: "AMNORD", nom: "Canada", compte: true, reception: ["card"] },
+  // `interac` (2026-12-16) : dépôt et retrait par Virement Interac (comptes du Canada, CAD).
+  { pays: "CA", devise: "CAD", zone: "AMNORD", nom: "Canada", compte: true, reception: ["card"], interac: true },
 ]);
 
 /**
@@ -227,7 +228,7 @@ function reglesTransfertExterne({ feePercent, markupPercent, marches, operateurs
 function reglesDepotRetrait({ feePercent, marches, operateursParPays }) {
   const regles = [];
 
-  for (const { pays, devise, nom, compte = true, carte } of marches) {
+  for (const { pays, devise, nom, compte = true, carte, interac } of marches) {
     const operateurs = operateursParPays[pays] || [];
     // Deposit / withdrawal: account countries only (a transfer is not a
     // withdrawal: it has its own rules, `reglesTransfertExterne`).
@@ -281,6 +282,35 @@ function reglesDepotRetrait({ feePercent, marches, operateursParPays }) {
           txType,
           method: "CARD",
           provider: OPERATEUR_CARTE,
+          country: pays,
+          fromCountry: "ALL",
+          toCountry: "ALL",
+          fromCurrency: devise,
+          toCurrency: devise,
+        },
+        fee: { mode: "PERCENT", percent: feePercent },
+        fx: changePour(devise, devise),
+        amountRange: { min: 0, max: null },
+      });
+    }
+
+    // Virement Interac : dépôt et retrait vers soi, dans la devise du compte (CAD).
+    for (const txType of compte && interac === true ? ["DEPOSIT", "WITHDRAW"] : []) {
+      const libelle = txType === "DEPOSIT" ? "Dépôt" : "Retrait";
+
+      regles.push({
+        name: `${libelle} — Interac ${nom}`,
+        code: `${txType}_INTERAC_${pays}`,
+        description:
+          `${libelle} par Virement Interac en ${nom}, en ${devise}. ` +
+          "À AJUSTER selon les frais Interac négociés.",
+        active: true,
+        priority: 0,
+        category: "pricing",
+        scope: {
+          txType,
+          method: "INTERAC",
+          provider: "interac",
           country: pays,
           fromCountry: "ALL",
           toCountry: "ALL",

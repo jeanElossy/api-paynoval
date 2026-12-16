@@ -118,7 +118,7 @@ const ScopeSchema = new mongoose.Schema(
 
     method: {
       type: String,
-      enum: ["MOBILEMONEY", "CARD", "INTERNAL", "ALL"],
+      enum: ["MOBILEMONEY", "CARD", "INTERNAL", "INTERAC", "ALL"],
       default: "ALL",
       index: true,
     },

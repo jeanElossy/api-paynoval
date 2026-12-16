@@ -90,7 +90,7 @@ function coverageKey(request = {}) {
  * elle, reste servie.
  */
 const TYPES_CONNUS = new Set(["TRANSFER", "DEPOSIT", "WITHDRAW", "CANCELLATION", "CAGNOTTE_PARTICIPATION", "CAGNOTTE_CLOSURE"]);
-const METHODES_CONNUES = new Set(["INTERNAL", "MOBILEMONEY", "CARD"]);
+const METHODES_CONNUES = new Set(["INTERNAL", "MOBILEMONEY", "CARD", "INTERAC"]);
 
 function estCorridorEnregistrable(request = {}) {
   const facultatif = (v, motif) =>
