@@ -63,6 +63,26 @@ const schema = new mongoose.Schema(
 
     linkSmsSentAt: { type: Date, default: null },
     claimedAt: { type: Date, default: null },
+    /**
+     * Identité du destinataire (2026-12-15, `recipientIdentityRules.js`) :
+     * exigée au premier envoi vers ce numéro ou dès le seuil de montant ;
+     * décidée À LA CRÉATION, jamais assouplie ensuite. `applicantId` (Sumsub)
+     * n'est jamais renvoyé au client.
+     */
+    identityCheck: {
+      required: { type: Boolean, default: false, immutable: true },
+      reason: { type: String, default: null, immutable: true },
+      status: {
+        type: String,
+        enum: ["not_required", "required", "pending", "approved", "rejected", "review"],
+        default: "not_required",
+      },
+      applicantId: { type: String, default: null, select: false },
+      startedAt: { type: Date, default: null },
+      decidedAt: { type: Date, default: null },
+    },
+    // Code SMS + réponse vérifiés, en attente de l'identité.
+    proofsVerifiedAt: { type: Date, default: null },
     refusedAt: { type: Date, default: null },
     lockedAt: { type: Date, default: null },
   },

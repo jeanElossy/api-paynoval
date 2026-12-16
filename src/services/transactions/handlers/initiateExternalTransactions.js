@@ -3,6 +3,7 @@
 
 const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
 const { assessFirstTransfer, isFirstTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
+const { identityRequirement } = require("../../transferClaims/recipientIdentityRules");
 const createError = require("http-errors");
 const { USER_MODE_FIELDS, resolveUserMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
@@ -848,6 +849,7 @@ async function initiateOutboundExternal(req, res, next) {
      * bloque rien. Transferts vers un tiers seulement (le lien de réclamation
      * porte le numéro) ; le retrait vers soi n'est pas concerné.
      */
+    let recipientIdentity = null;
     if (claimPhoneE164 && flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT) {
       const isFirstTransfer = await isFirstTransferToRecipient({
         senderId: senderUser._id,
@@ -860,6 +862,24 @@ async function initiateOutboundExternal(req, res, next) {
         currency: currencySourceISO,
         acknowledged: body.newRecipientAcknowledged === true,
       });
+
+      /**
+       * IDENTITÉ DU DESTINATAIRE (décision du 2026-12-15) : pièce + selfie à la
+       * réclamation au premier envoi vers ce numéro ou dès 200 000 F CFA /
+       * 400 $ CA. Figée à la création du lien. Exigée mais IMPOSSIBLE (Sumsub
+       * non configuré) ⇒ refus AVANT la réserve : des fonds bloqués sur un lien
+       * que personne ne pourrait réclamer seraient pires qu'un refus net.
+       */
+      recipientIdentity = identityRequirement({
+        amount: pricingCtx.amountSourceStd,
+        currency: currencySourceISO,
+        firstTransfer: isFirstTransfer,
+      });
+      if (recipientIdentity.required && resolveUserMode(senderUser) === "live" && !claimService.identityConfigured()) {
+        throw createError(503, "Envoi momentanément indisponible vers ce bénéficiaire. Réessayez plus tard.", {
+          code: "RECIPIENT_IDENTITY_UNAVAILABLE",
+        });
+      }
     }
 
     const reference = sanitize(body.reference) || (await generateTransactionRef());
@@ -1110,6 +1130,7 @@ async function initiateOutboundExternal(req, res, next) {
           tx,
           recipientPhoneE164: claimPhoneE164,
           session: sessOpts.session || null,
+          identity: recipientIdentity,
         });
         tx.providerStatus = "AWAITING_RECIPIENT_CLAIM";
       }

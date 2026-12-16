@@ -147,6 +147,10 @@ const CLAIM_MESSAGES = Object.freeze({
   OTP_COOLDOWN: "Patientez une minute avant de demander un nouveau code.",
   OTP_REQUIRED: "Demandez d’abord le code reçu par SMS.",
   CLAIM_PROOF_INVALID: "Réponse ou code incorrect.",
+  IDENTITY_PROOFS_REQUIRED: "Saisissez d'abord le code reçu par SMS et la réponse.",
+  IDENTITY_NOT_REQUIRED: "Aucune vérification d'identité n'est demandée pour ce transfert.",
+  IDENTITY_UNAVAILABLE: "Vérification d'identité momentanément indisponible. Réessayez dans quelques minutes.",
+  IDENTITY_REJECTED: "Votre identité n'a pas pu être vérifiée : ce transfert ne peut pas vous être versé. L'expéditeur a été prévenu.",
 });
 
 const CLAIM_HTTP_STATUS = Object.freeze({
@@ -161,6 +165,10 @@ const CLAIM_HTTP_STATUS = Object.freeze({
   OTP_COOLDOWN: 429,
   OTP_REQUIRED: 400,
   CLAIM_PROOF_INVALID: 401,
+  IDENTITY_PROOFS_REQUIRED: 400,
+  IDENTITY_NOT_REQUIRED: 409,
+  IDENTITY_UNAVAILABLE: 503,
+  IDENTITY_REJECTED: 423,
 });
 
 module.exports = {
