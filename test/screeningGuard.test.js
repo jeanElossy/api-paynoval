@@ -316,3 +316,36 @@ test("une URL de rail VIDE ne compte pas comme un rail branché", () => {
 
   assert.deepEqual(etat.rails, []);
 });
+
+test("une clé Monerails RÉELLE compte comme un rail branché : l'échappatoire est refusée", () => {
+  /**
+   * Défaut du 2026-12-16 : depuis Monerails (2026-12-14), les URL par opérateur
+   * n'existent plus. Sans ce cas, une clé `mr_live_` laissait passer de
+   * l'argent réel sans criblage, échappatoire acceptée.
+   */
+  assert.throws(
+    () =>
+      assertScreeningReady(
+        {
+          NODE_ENV: "production",
+          SANCTIONS_SCREENING_ALLOW_DISABLED: "true",
+          MONERAILS_API_KEY: "mr_live_abc123",
+        },
+        { info() {}, warn() {}, error() {} }
+      ),
+    (err) => err.code === "SANCTIONS_SCREENING_REQUIRED" && /MONERAILS/.test(err.message)
+  );
+});
+
+test("une clé Monerails de TEST ne déplace pas d'argent : la recette tolère encore l'échappatoire", () => {
+  const etat = assertScreeningReady(
+    {
+      NODE_ENV: "production",
+      SANCTIONS_SCREENING_ALLOW_DISABLED: "true",
+      MONERAILS_API_KEY: "mr_test_abc123",
+    },
+    { info() {}, warn() {}, error() {} }
+  );
+  assert.deepEqual(etat.rails, []);
+});
+
