@@ -1564,6 +1564,29 @@ router.post(
   asyncHandler(submitPayerCodeController)
 );
 
+/**
+ * RENVOI DU LIEN DE RÉCLAMATION par l'expéditeur (2026-12-16) — le SMS du lien
+ * a pu échouer à l'initiation. Identité PROUVÉE, propriétaire seul, 3 renvois
+ * au plus (`claimService.resendClaimLink`) ; le lien est régénéré.
+ */
+router.post(
+  "/claim-link-resend",
+  protect,
+  requireProvenUser,
+  payerCodeLimiter("resend"),
+  [txIdValidator],
+  requestValidator,
+  asyncHandler(async (req, res) => {
+    const claimService = require("../services/transferClaims/claimService");
+    const data = await claimService.resendClaimLink({
+      transactionId: req.body.transactionId,
+      senderId: req.user?._id || req.user?.id,
+    });
+    res.set("Cache-Control", "no-store");
+    res.json({ success: true, data });
+  })
+);
+
 router.post(
   "/payer-code-resend",
   protect,

@@ -449,6 +449,58 @@ async function sandboxAnswerAsRecipient({ transactionId, senderId, answer, now =
   return claim({ token, answer, code, now });
 }
 
+/**
+ * RENVOI DU LIEN PAR L'EXPÉDITEUR (2026-12-16). Défaut corrigé : en réel, un
+ * SMS du lien qui échouait à l'initiation ne pouvait JAMAIS être renvoyé (seule
+ * la simulation le permettait) — fonds réservés, destinataire jamais prévenu,
+ * expéditeur réduit à annuler et payer des frais pour une panne qui était la
+ * nôtre. Propriétaire seul (autrui ⇒ « introuvable »), lien encore utilisable,
+ * 3 renvois au plus, une minute d'écart. Le lien est RÉGÉNÉRÉ : l'ancien ne
+ * vaut plus rien (un lien transmis par erreur est désactivé par le renvoi).
+ * Le numéro reste celui fixé à l'initiation : l'expéditeur ne peut pas le changer ici.
+ */
+async function resendClaimLink({ transactionId, senderId, now = Date.now() }) {
+  if (!mongoose.isValidObjectId(String(transactionId)) || !mongoose.isValidObjectId(String(senderId))) {
+    throw claimError("CLAIM_NOT_FOUND");
+  }
+  const doc = await ClaimModel()
+    .findOne({
+      transaction: new mongoose.Types.ObjectId(String(transactionId)),
+      sender: new mongoose.Types.ObjectId(String(senderId)),
+    })
+    .select("+recipientPhoneE164")
+    .lean();
+  if (!doc) throw claimError("CLAIM_NOT_FOUND");
+
+  const tx = await runtime.Transaction.findById(doc.transaction)
+    .select("status mode amountTarget currencyTarget localCurrencySymbol senderName")
+    .lean();
+  const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now }) || rules.linkResendBlocker({ claim: doc, now });
+  if (blocker) throw claimError(blocker);
+
+  // Réservation du renvoi AVANT l'envoi (deux appuis simultanés ⇒ un seul renvoi).
+  const reserved = await ClaimModel().updateOne(
+    { _id: doc._id, status: CLAIM_STATUSES.OPEN, linkResendCount: Number(doc.linkResendCount || 0) },
+    { $set: { linkLastResentAt: new Date(now) }, $inc: { linkResendCount: 1 } }
+  );
+  if (!reserved.modifiedCount) throw claimError("LINK_RESEND_COOLDOWN");
+
+  const token = await rotateToken(doc);
+  const out = await sendLinkAfterCommit({
+    tx: { ...tx, _id: doc.transaction },
+    token,
+    recipientPhoneE164: doc.recipientPhoneE164,
+    senderName: tx?.senderName || "",
+  });
+  if (!out?.sent && doc.mode !== "sandbox") throw claimError("LINK_SMS_FAILED");
+
+  return {
+    sent: out?.sent === true,
+    phoneLast4: doc.recipientPhoneLast4 || null,
+    resendsLeft: Math.max(0, rules.MAX_LINK_RESENDS - (Number(doc.linkResendCount || 0) + 1)),
+  };
+}
+
 /* ── Identité du destinataire (2026-12-15) ─────────────────────────────── */
 
 function identityLevelName(env = process.env) {
@@ -589,6 +641,7 @@ async function completeIdentity({ token, now = Date.now(), env = process.env, de
 
 module.exports = {
   createClaim,
+  resendClaimLink,
   startIdentity,
   completeIdentity,
   identityConfigured,

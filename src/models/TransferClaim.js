@@ -62,6 +62,9 @@ const schema = new mongoose.Schema(
     sandboxOtp: { type: String, default: null, select: false },
 
     linkSmsSentAt: { type: Date, default: null },
+    // Renvois du lien par l'expéditeur (2026-12-16) : compteur et horodatage.
+    linkResendCount: { type: Number, default: 0, min: 0 },
+    linkLastResentAt: { type: Date, default: null },
     claimedAt: { type: Date, default: null },
     /**
      * Identité du destinataire (2026-12-15, `recipientIdentityRules.js`) :
