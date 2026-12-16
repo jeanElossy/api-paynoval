@@ -109,10 +109,21 @@ const PREFIXES_RAILS = Object.freeze([
  * ne renseigne l'URL d'Orange pour continuer à simuler ».
  */
 function railsBranches(env = process.env) {
-  return PREFIXES_RAILS.filter((prefixe) => {
+  const rails = PREFIXES_RAILS.filter((prefixe) => {
     const url = String(env[`${prefixe}_BASE_URL`] ?? "").trim();
     return url.length > 0;
   });
+  /**
+   * Monerails (2026-12-16) : depuis le 2026-12-14, TOUT le mobile money réel
+   * passe par lui, et les variables `ORANGE_*`, `MTN_*`, `MOOV_*`, `WAVE_*`
+   * n'existent plus — cette garde ne voyait donc plus aucun rail, et
+   * l'échappatoire serait restée acceptée avec de l'argent réel en mouvement.
+   * Une clé RÉELLE (`mr_live_`) déplace de l'argent : elle compte comme un rail
+   * branché. Une clé de test (`mr_test_`) n'en déplace aucun (mode test de
+   * Monerails) : la recette peut encore tourner avec l'échappatoire.
+   */
+  if (/^mr_live_/.test(String(env.MONERAILS_API_KEY ?? "").trim())) rails.push("MONERAILS");
+  return rails;
 }
 
 /** Fournisseurs qui consultent RÉELLEMENT une liste. `mock` n'en fait pas partie. */
@@ -241,7 +252,7 @@ function assertScreeningReady(env = process.env, logger = console) {
         "  De l'argent peut désormais sortir ou entrer par ces rails. Le " +
         "criblage doit être réel avant qu'il ne le fasse.\n" +
         `  Renseigner SANCTIONS_SCREENING_ENABLED=true et un fournisseur réel ` +
-        `(${FOURNISSEURS_REELS.join(", ")}), ou retirer les URL de rail.`
+        `(${FOURNISSEURS_REELS.join(", ")}), ou retirer les URL de rail / la clé réelle.`
     );
   }
 
@@ -256,7 +267,8 @@ function assertScreeningReady(env = process.env, logger = console) {
         `(${etat.motif}). ${consequence} ` +
         "SANCTIONS_SCREENING_ALLOW_DISABLED doit être retirée dès l'incident " +
         "clos. Elle cessera d'être acceptée dès qu'une URL de rail " +
-        `(${PREFIXES_RAILS.map((p) => `${p}_BASE_URL`).join(", ")}) sera posée.`
+        `(${PREFIXES_RAILS.map((p) => `${p}_BASE_URL`).join(", ")}) sera posée ` +
+        "ou qu'une clé Monerails réelle (mr_live_) sera configurée."
     );
 
     return etat;
