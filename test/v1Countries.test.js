@@ -248,3 +248,13 @@ test("operators per DESTINATION country = Monerails coverage read on 2026-12-15 
   const ci = new Set(COUNTRY_RULES["cote d'ivoire"].mobileOperators);
   for (const op of ["orange", "mtn", "moov", "wave", "djamo"]) assert.ok(ci.has(op), op);
 });
+
+test("the 14 catalogue operators survive provider resolution (no QUOTE_MISMATCH with the locked quote)", () => {
+  const { resolveProviderForFlow } = require("../src/services/transactions/handlers/flowHelpers");
+  const { MOBILE_MONEY_OPERATOR_CATALOG } = require("../src/providers/monerails/monerailsRules");
+  for (const op of Object.keys(MOBILE_MONEY_OPERATOR_CATALOG)) {
+    assert.equal(resolveProviderForFlow("PAYNOVAL_TO_MOBILEMONEY_PAYOUT", { provider: op }), op, op);
+    assert.equal(resolveProviderForFlow("MOBILEMONEY_COLLECTION_TO_PAYNOVAL", { operator: op }), op, op);
+  }
+  assert.equal(resolveProviderForFlow("PAYNOVAL_TO_MOBILEMONEY_PAYOUT", { provider: "mpesa" }), "mobilemoney");
+});

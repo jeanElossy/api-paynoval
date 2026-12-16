@@ -17,7 +17,7 @@ const path = require("node:path");
 const policy = require("../../src/services/serviceControl/policy");
 const { NOW, VECTORS, FEATURE_MAPPING, VERSION_VECTORS } = require("../fixtures/serviceControlVectors");
 
-const POLICY_SHA256 = "1197e322acecadb523d8792af14128cef8bc7f0aa7a44c36b5bea6120b4d05e6";
+const POLICY_SHA256 = "6fc0143ba553f5345c5a12a1bcf179807c5c81c2298ddf875a34b313f187d780";
 const VECTORS_SHA256 = "215d2429a46adcd83419c013a27e72463aed05718f6abb9b4200130fb46bed13";
 
 const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
@@ -77,4 +77,9 @@ test("Interac (2026-12-16) : prestataire pilotable ; dépôt = « dépôt », re
   assert.deepEqual(policy.featuresForFlow("INTERAC_COLLECTION_TO_PAYNOVAL"), ["money.deposit"]);
   assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT", "TRANSFER"), ["money.withdraw"]);
   assert.deepEqual(policy.featuresForMoneyOperation({ funds: "interac", destination: "paynoval" }), ["money.deposit"]);
+});
+
+test("zone XOF (2026-12-16) : chaque opérateur du catalogue est un prestataire pilotable", () => {
+  const { MOBILE_MONEY_OPERATOR_CATALOG } = require("../../src/providers/monerails/monerailsRules");
+  for (const op of Object.keys(MOBILE_MONEY_OPERATOR_CATALOG)) assert.equal(policy.normalizeProvider(op), op, op);
 });
