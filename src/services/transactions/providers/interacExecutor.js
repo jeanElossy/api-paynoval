@@ -29,12 +29,13 @@ function contactOf(tx) {
   const c = tx?.metadata?.interacContact || {};
   const email = String(c.email || "").trim().toLowerCase() || null;
   const phone = String(c.phone || "").trim() || null;
+  const name = c.thirdParty === true ? String(c.name || "").trim() || null : null;
   if (!email && !phone) {
     throw createError(409, "Coordonnées Interac du compte absentes : opération impossible.", {
       code: "INTERAC_CONTACT_MISSING",
     });
   }
-  return { email, phone };
+  return { email, phone, name };
 }
 
 function base(tx) {
@@ -55,7 +56,11 @@ function buildInteracPayoutPayload(tx) {
     /** Règle B.2 — absent ⇒ on ARRÊTE, pas 0. */
     amount: exigerMontant(tx.amountTarget ?? tx.localAmount, "interac.payout.amount"),
     currency: exigerDevise(tx.currencyTarget ?? tx.localCurrencySymbol, "interac.payout.currency"),
-    recipient: { ...contactOf(tx), name: tx.senderName || null },
+    // Tiers : son nom (fixé à l'initiation) ; retrait vers soi : le titulaire du compte.
+    recipient: (() => {
+      const c = contactOf(tx);
+      return { email: c.email, phone: c.phone, name: c.name || tx.senderName || null, thirdParty: Boolean(c.name) };
+    })(),
   };
 }
 
@@ -64,7 +69,10 @@ function buildInteracCollectionPayload(tx) {
     ...base(tx),
     amount: exigerMontant(tx.amountSource ?? tx.amount, "interac.collect.amount"),
     currency: exigerDevise(tx.currencySource ?? tx.senderCurrencySymbol, "interac.collect.currency"),
-    payer: { ...contactOf(tx), name: tx.senderName || null },
+    payer: (() => {
+      const c = contactOf(tx);
+      return { email: c.email, phone: c.phone, name: tx.senderName || null };
+    })(),
   };
 }
 

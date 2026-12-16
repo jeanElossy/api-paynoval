@@ -17,8 +17,8 @@ const path = require("node:path");
 const policy = require("../../src/services/serviceControl/policy");
 const { NOW, VECTORS, FEATURE_MAPPING, VERSION_VECTORS } = require("../fixtures/serviceControlVectors");
 
-const POLICY_SHA256 = "6fc0143ba553f5345c5a12a1bcf179807c5c81c2298ddf875a34b313f187d780";
-const VECTORS_SHA256 = "215d2429a46adcd83419c013a27e72463aed05718f6abb9b4200130fb46bed13";
+const POLICY_SHA256 = "0d6ac955bb82cb8229b64da6ba1d29d6d720a4c5a50713bf81cd9a9ae7617669";
+const VECTORS_SHA256 = "2c730ace38777317fb92f367c09336812fafdbb770e82afe0fbf653889eaa6d8";
 
 const sha = (f) => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
 
@@ -69,13 +69,16 @@ test("flows map to the same features as their operation", () => {
   assert.deepEqual(policy.featuresForFlow("CARD_TOPUP_TO_PAYNOVAL"), ["money.deposit"]);
   assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_MOBILEMONEY_PAYOUT", "WITHDRAW"), ["money.withdraw"]);
   assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_CARD_PAYOUT", "TRANSFER"), ["money.transfer.card"]);
-  assert.equal(policy.featuresForFlow("UNKNOWN_FLOW").length, 5);
+  assert.equal(policy.featuresForFlow("UNKNOWN_FLOW").length, 6);
 });
 
 test("Interac (2026-12-16) : prestataire pilotable ; dépôt = « dépôt », retrait = « retrait », jamais un transfert", () => {
   assert.equal(policy.normalizeProvider("interac"), "interac");
   assert.deepEqual(policy.featuresForFlow("INTERAC_COLLECTION_TO_PAYNOVAL"), ["money.deposit"]);
-  assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT", "TRANSFER"), ["money.withdraw"]);
+  assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT", "WITHDRAW"), ["money.withdraw"]);
+  // Transfert Interac à un tiers (2026-12-16) : sa propre fonctionnalité, fermable seule.
+  assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT", "TRANSFER"), ["money.transfer.interac"]);
+  assert.deepEqual(policy.featuresForFlow("PAYNOVAL_TO_INTERAC_PAYOUT"), ["money.withdraw", "money.transfer.interac"], "type inconnu : les deux");
   assert.deepEqual(policy.featuresForMoneyOperation({ funds: "interac", destination: "paynoval" }), ["money.deposit"]);
 });
 

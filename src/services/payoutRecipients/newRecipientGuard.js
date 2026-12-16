@@ -113,7 +113,37 @@ async function isFirstTransferToRecipient({ senderId, mode, phoneE164 }, deps = 
   return !(await deps.anyConfirmed(ids));
 }
 
+/**
+ * Interac (2026-12-16) : aucun lien de réclamation PayNoval, donc aucune
+ * `TransferClaim` — « déjà payé » = un virement Interac CONFIRMÉ de ce compte,
+ * dans ce monde, vers la même adresse e-mail ou le même numéro.
+ */
+async function isFirstInteracTransferToRecipient({ senderId, mode, contact }, deps = null) {
+  const email = String(contact?.email || "").trim().toLowerCase();
+  const phone = String(contact?.phone || "").trim();
+  if (!senderId || !mode || (!email && !phone)) return true;
+  const find =
+    deps?.exists ||
+    (async (query) => {
+      const runtime = require("../transactions/shared/runtime");
+      const { Transaction } = runtime.lazyModels(["Transaction"]);
+      return Boolean(await Transaction.exists(query));
+    });
+  const or = [];
+  if (email) or.push({ "metadata.interacContact.email": email });
+  if (phone) or.push({ "metadata.interacContact.phone": phone });
+  return !(await find({
+    sender: senderId,
+    mode,
+    flow: "PAYNOVAL_TO_INTERAC_PAYOUT",
+    operationType: "TRANSFER",
+    status: "confirmed",
+    $or: or,
+  }));
+}
+
 module.exports = {
+  isFirstInteracTransferToRecipient,
   FIRST_TRANSFER_CAPS,
   assessFirstTransfer,
   isFirstTransferToRecipient,

@@ -94,7 +94,9 @@ const FEATURE_MAPPING = [
   { op: { funds: "paynoval", destination: "mobilemoney", txType: "TRANSFER" }, expect: ["money.transfer.mobilemoney"] },
   { op: { funds: "paynoval", destination: "card", txType: "TRANSFER" }, expect: ["money.transfer.card"] },
   { op: { funds: "paynoval", destination: "card" }, expect: ["money.withdraw", "money.transfer.card"] },
-  { op: {}, expect: ["money.deposit", "money.withdraw", "money.transfer.internal", "money.transfer.mobilemoney", "money.transfer.card"] },
+  { op: {}, expect: ["money.deposit", "money.withdraw", "money.transfer.internal", "money.transfer.mobilemoney", "money.transfer.card", "money.transfer.interac"] },
+  { op: { funds: "paynoval", destination: "interac", txType: "TRANSFER" }, expect: ["money.transfer.interac"] },
+  { op: { funds: "paynoval", destination: "interac", txType: "WITHDRAW" }, expect: ["money.withdraw"] },
 ];
 
 /** App version gate. */

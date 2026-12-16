@@ -73,6 +73,8 @@ const FEATURES = Object.freeze([
   { key: "money.transfer.internal", category: "money", flow: "internal", component: "transfers" },
   { key: "money.transfer.mobilemoney", category: "money", flow: "outflow", component: "transfers" },
   { key: "money.transfer.card", category: "money", flow: "outflow", component: "transfers" },
+  // Virement Interac à un tiers (Canada, 2026-12-16).
+  { key: "money.transfer.interac", category: "money", flow: "outflow", component: "transfers" },
   { key: "cagnotte.create", category: "account", flow: "none", component: "cagnottes" },
   { key: "cagnotte.participate", category: "money", flow: "internal", component: "cagnottes" },
   { key: "cagnotte.vault_withdraw", category: "money", flow: "internal", component: "cagnottes" },
@@ -698,14 +700,14 @@ function featuresForMoneyOperation({ funds, destination, txType } = {}) {
 
   const outbound = f === "paynoval" && d && d !== "paynoval";
   if (outbound) {
-    const rail = d === "card" || d === "visa_direct" ? "card" : "mobilemoney";
+    const rail = d === "card" || d === "visa_direct" ? "card" : d === "interac" ? "interac" : "mobilemoney";
     if (t === "WITHDRAW") return ["money.withdraw"];
     if (t === "TRANSFER") return [`money.transfer.${rail}`];
     return ["money.withdraw", `money.transfer.${rail}`];
   }
 
   // Unreadable direction: evaluate every money feature (fail closed on control).
-  return ["money.deposit", "money.withdraw", "money.transfer.internal", "money.transfer.mobilemoney", "money.transfer.card"];
+  return ["money.deposit", "money.withdraw", "money.transfer.internal", "money.transfer.mobilemoney", "money.transfer.card", "money.transfer.interac"];
 }
 
 /** Tx-Core flow (stored on a transaction) → catalogue features. */
@@ -718,9 +720,9 @@ function featuresForFlow(flow, operationType) {
     case "CARD_TOPUP_TO_PAYNOVAL":
     case "INTERAC_COLLECTION_TO_PAYNOVAL":
       return ["money.deposit"];
-    // Interac : retrait vers SES coordonnées seulement, jamais un transfert (2026-12-16).
+    // Interac : retrait vers soi (« retrait ») ou transfert à un tiers (« transferts Interac »).
     case "PAYNOVAL_TO_INTERAC_PAYOUT":
-      return ["money.withdraw"];
+      return featuresForMoneyOperation({ funds: "paynoval", destination: "interac", txType: t });
     case "PAYNOVAL_TO_MOBILEMONEY_PAYOUT":
       return featuresForMoneyOperation({ funds: "paynoval", destination: "mobilemoney", txType: t });
     case "PAYNOVAL_TO_CARD_PAYOUT":

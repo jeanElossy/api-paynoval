@@ -25,7 +25,9 @@ test("the defaults are valid and cover every operation × rail of V1", () => {
   for (const op of OPERATIONS) {
     for (const rail of RAILS_BY_OPERATION[op]) assert.ok(DEFAULT_LIMITS[op][rail][rail === "interac" ? "CAD" : "XOF"], `${op}/${rail}`);
   }
-  assert.equal(RAILS_BY_OPERATION.TRANSFER.includes("interac"), false, "jamais de transfert à un tiers par Interac");
+  // Interac (2026-12-16) : dépôt, retrait vers soi ET transfert à un tiers au Canada.
+  for (const op of ["DEPOSIT", "WITHDRAW", "TRANSFER"]) assert.ok(RAILS_BY_OPERATION[op].includes("interac"), op);
+  assert.deepEqual(Object.keys(DEFAULT_LIMITS.TRANSFER.interac), ["CAD"]);
 });
 
 test("the defaults keep the historical AML figures; 30 days is announced as provisional", () => {

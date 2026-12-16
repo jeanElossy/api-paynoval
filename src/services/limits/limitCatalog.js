@@ -31,10 +31,10 @@ const OPERATIONS = Object.freeze(["DEPOSIT", "WITHDRAW", "TRANSFER"]);
 
 /** Les rails qu'une opération emprunte (périmètre V1). */
 const RAILS_BY_OPERATION = Object.freeze({
-  // Interac (2026-12-16) : dépôt et retrait seulement, jamais un transfert.
+  // Interac (2026-12-16) : dépôt, retrait vers soi, et transfert à un tiers au Canada.
   DEPOSIT: Object.freeze(["mobilemoney", "card", "interac"]),
   WITHDRAW: Object.freeze(["mobilemoney", "card", "interac"]),
-  TRANSFER: Object.freeze(["paynoval", "mobilemoney", "card"]),
+  TRANSFER: Object.freeze(["paynoval", "mobilemoney", "card", "interac"]),
 });
 
 const WINDOWS = Object.freeze({

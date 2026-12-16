@@ -375,7 +375,9 @@ test("initiation : contrôle ATTENDU, dans le bloc du transfert, avant le prix, 
   assert.ok(call > -1, "le contrôle est attendu");
   assert.equal(fn.split("assertRecipientAccountExists(").length - 1, 1, "un seul appel");
 
-  const block = fn.indexOf("if (questionExigee) {");
+  // Depuis le 2026-12-16 : `if (questionExigee && !isInteracTransfer)` (Interac authentifie
+  // lui-même le bénéficiaire) — le contrôle doit toujours vivre DANS ce bloc.
+  const block = fn.indexOf("if (questionExigee && !isInteracTransfer) {");
   const phone = fn.indexOf('code: "RECIPIENT_PHONE_REQUIRED"');
   const link = fn.indexOf('code: "CLAIM_LINK_UNCONFIGURED"');
   const blockEnd = fn.indexOf("let claimToken = null;");
