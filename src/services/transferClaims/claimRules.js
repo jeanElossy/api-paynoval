@@ -40,6 +40,18 @@ const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 /** Envois de code au plus, pour un lien. */
 const MAX_OTP_SENDS = 5;
 
+/** Renvois du LIEN par l'expéditeur (2026-12-16) : 3 au plus, une minute d'écart. */
+const MAX_LINK_RESENDS = 3;
+const LINK_RESEND_COOLDOWN_MS = 60 * 1000;
+
+/** Un renvoi du lien est-il permis maintenant ? */
+function linkResendBlocker({ claim, now = Date.now() }) {
+  if (Number(claim?.linkResendCount || 0) >= MAX_LINK_RESENDS) return "LINK_RESEND_LIMIT";
+  const last = claim?.linkLastResentAt ? new Date(claim.linkLastResentAt).getTime() : 0;
+  if (last && now - last < LINK_RESEND_COOLDOWN_MS) return "LINK_RESEND_COOLDOWN";
+  return null;
+}
+
 const OTP_LENGTH = 6;
 
 const CLAIM_STATUSES = Object.freeze({
@@ -148,6 +160,9 @@ const CLAIM_MESSAGES = Object.freeze({
   OTP_REQUIRED: "Demandez d’abord le code reçu par SMS.",
   CLAIM_PROOF_INVALID: "Réponse ou code incorrect.",
   IDENTITY_PROOFS_REQUIRED: "Saisissez d'abord le code reçu par SMS et la réponse.",
+  LINK_RESEND_LIMIT: "Le lien a déjà été renvoyé plusieurs fois. Vous pouvez annuler le transfert.",
+  LINK_RESEND_COOLDOWN: "Patientez une minute avant de renvoyer le lien.",
+  LINK_SMS_FAILED: "Le SMS n'a pas pu être envoyé. Réessayez dans quelques minutes.",
   IDENTITY_NOT_REQUIRED: "Aucune vérification d'identité n'est demandée pour ce transfert.",
   IDENTITY_UNAVAILABLE: "Vérification d'identité momentanément indisponible. Réessayez dans quelques minutes.",
   IDENTITY_REJECTED: "Votre identité n'a pas pu être vérifiée : ce transfert ne peut pas vous être versé. L'expéditeur a été prévenu.",
@@ -166,12 +181,18 @@ const CLAIM_HTTP_STATUS = Object.freeze({
   OTP_REQUIRED: 400,
   CLAIM_PROOF_INVALID: 401,
   IDENTITY_PROOFS_REQUIRED: 400,
+  LINK_RESEND_LIMIT: 429,
+  LINK_RESEND_COOLDOWN: 429,
+  LINK_SMS_FAILED: 503,
   IDENTITY_NOT_REQUIRED: 409,
   IDENTITY_UNAVAILABLE: 503,
   IDENTITY_REJECTED: 423,
 });
 
 module.exports = {
+  MAX_LINK_RESENDS,
+  LINK_RESEND_COOLDOWN_MS,
+  linkResendBlocker,
   MAX_FAILED_ATTEMPTS,
   OTP_TTL_MS,
   OTP_RESEND_COOLDOWN_MS,
