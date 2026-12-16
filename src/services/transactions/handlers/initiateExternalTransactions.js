@@ -4,6 +4,7 @@
 const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
 const { assessFirstTransfer, isFirstTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
 const { identityRequirement } = require("../../transferClaims/recipientIdentityRules");
+const { interacContactOf, INTERAC_FLOWS } = require("../shared/interacContact");
 const createError = require("http-errors");
 const { USER_MODE_FIELDS, resolveUserMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
@@ -561,6 +562,19 @@ function buildInboundEligibilitySnapshot({ req, receiverUser, receiverEligibilit
   };
 }
 
+/**
+ * Interac RÉEL fermé tant que la spécification n'est pas branchée
+ * (`providers/interac/interacAdapter.describeInterac`) : refus AVANT toute
+ * réserve — sinon un retrait réserverait des fonds que l'exécution refuserait.
+ * La simulation (comptes de démonstration) reste ouverte.
+ */
+function assertInteracOpenFor(flow, user) {
+  if (!INTERAC_FLOWS.includes(flow) || resolveUserMode(user) !== "live") return;
+  if (!require("../../../providers/interac/interacAdapter").describeInterac().ready) {
+    throw createError(503, "Interac est momentanément indisponible. Réessayez plus tard.", { code: "INTERAC_UNAVAILABLE" });
+  }
+}
+
 async function initiateOutboundExternal(req, res, next) {
   const session = await startTxSession();
 
@@ -660,6 +674,10 @@ async function initiateOutboundExternal(req, res, next) {
 
     const provider = resolveProviderForFlow(flow, body);
     const externalRecipientMeta = buildRecipientExternalMeta(flow, body);
+
+    // Interac (2026-12-16) : retrait vers les coordonnées VÉRIFIÉES du profil, jamais celles du corps.
+    assertInteracOpenFor(flow, senderUser);
+    const interacContact = INTERAC_FLOWS.includes(flow) ? interacContactOf(senderUser) : null;
 
     /**
      * Nom du destinataire d'un versement mobile money (2026-12-15) — exigé par
@@ -923,6 +941,7 @@ async function initiateOutboundExternal(req, res, next) {
         extra: {
           providerReference: pickExternalRef(body),
           externalRecipient: externalRecipientMeta,
+          ...(interacContact ? { interacContact } : {}),
           corridorLock: corridorLock.snapshot,
           autoCancelAt: autoCancelFields.autoCancelAt,
           autoCancelAfterDays: getAutoCancelAfterDays(),
@@ -1406,6 +1425,10 @@ async function initiateInboundExternal(req, res, next) {
     const provider = resolveProviderForFlow(flow, body);
     const externalSourceMeta = buildRecipientExternalMeta(flow, body);
 
+    // Interac (2026-12-16) : demande d'argent aux coordonnées VÉRIFIÉES du profil.
+    assertInteracOpenFor(flow, receiverUser);
+    const interacContact = INTERAC_FLOWS.includes(flow) ? interacContactOf(receiverUser) : null;
+
     const {
       country: resolvedCountry,
       fromCountry,
@@ -1534,6 +1557,7 @@ async function initiateInboundExternal(req, res, next) {
         extra: {
           providerReference: pickExternalRef(body),
           externalSource: externalSourceMeta,
+          ...(interacContact ? { interacContact } : {}),
           corridorLock: corridorLock.snapshot,
           autoCancelAt: autoCancelFields.autoCancelAt,
           autoCancelAfterDays: getAutoCancelAfterDays(),
@@ -1871,4 +1895,6 @@ async function initiateInboundExternal(req, res, next) {
 module.exports = {
   initiateOutboundExternal,
   initiateInboundExternal,
+  // pour les tests
+  _assertInteracOpenFor: assertInteracOpenFor,
 };

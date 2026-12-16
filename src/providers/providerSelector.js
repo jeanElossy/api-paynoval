@@ -182,6 +182,12 @@ function resolveRealAdapter({ rail, provider }) {
       adapter = getCardAdapter(provider);
       break;
 
+    case "interac":
+      // Virement Interac (2026-12-16) : un seul prestataire, Interac en direct.
+      if (norm(provider) !== "interac") throw new Error(`Unsupported interac provider: ${provider}`);
+      adapter = require("./interac/interacAdapter");
+      break;
+
     default:
       throw new Error(`Unsupported rail: ${rail}`);
   }

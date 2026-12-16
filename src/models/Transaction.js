@@ -28,6 +28,9 @@ const FLOWS = [
   "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
   "CARD_TOPUP_TO_PAYNOVAL",
   "PAYNOVAL_TO_CARD_PAYOUT",
+  // Interac (2026-12-16) : dépôt par demande d'argent, retrait vers soi.
+  "INTERAC_COLLECTION_TO_PAYNOVAL",
+  "PAYNOVAL_TO_INTERAC_PAYOUT",
   "UNKNOWN_FLOW",
   null,
 ];
@@ -37,7 +40,7 @@ const FLOWS = [
 // été retirés — les quatre premiers ne sont plus au périmètre produit,
 // `flutterwave` est un OPÉRATEUR du rail mobile money (pas un rail), et
 // cashin/cashout n'ont jamais été routés nulle part. Voir `tools/amlLimits.js`.
-const RAILS = ["paynoval", "mobilemoney", "visa_direct", null];
+const RAILS = ["paynoval", "mobilemoney", "visa_direct", "interac", null];
 
 const STATUSES = [
   "created",
@@ -73,6 +76,7 @@ function isOutboundPayoutFlow(flow) {
   return [
     "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
       "PAYNOVAL_TO_CARD_PAYOUT",
+      "PAYNOVAL_TO_INTERAC_PAYOUT",
   ].includes(flow);
 }
 
@@ -80,6 +84,7 @@ function isInboundCollectionFlow(flow) {
   return [
     "MOBILEMONEY_COLLECTION_TO_PAYNOVAL",
       "CARD_TOPUP_TO_PAYNOVAL",
+      "INTERAC_COLLECTION_TO_PAYNOVAL",
   ].includes(flow);
 }
 

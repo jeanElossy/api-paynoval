@@ -121,6 +121,8 @@ test("versement : `adapter.payout(` n'est appelé que par les deux exécuteurs e
   assert.deepEqual(filesCalling(/\badapter\.payout\s*\(/), [
     "services/cagnotte/guestRefund.js",
     "services/transactions/providers/cardExecutor.js",
+    // Interac (2026-12-16) : RETRAIT vers ses propres coordonnées vérifiées, jamais un tiers.
+    "services/transactions/providers/interacExecutor.js",
     "services/transactions/providers/mobilemoneyExecutor.js",
   ]);
 });

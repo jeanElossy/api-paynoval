@@ -13,11 +13,15 @@ const createError = require("http-errors");
 const OUTBOUND_EXTERNAL_FLOWS = Object.freeze({
   PAYNOVAL_TO_MOBILEMONEY_PAYOUT: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
   PAYNOVAL_TO_CARD_PAYOUT: "PAYNOVAL_TO_CARD_PAYOUT",
+  // Retrait vers SES PROPRES coordonnées Interac (2026-12-16).
+  PAYNOVAL_TO_INTERAC_PAYOUT: "PAYNOVAL_TO_INTERAC_PAYOUT",
 });
 
 const INBOUND_EXTERNAL_FLOWS = Object.freeze({
   MOBILEMONEY_COLLECTION_TO_PAYNOVAL: "MOBILEMONEY_COLLECTION_TO_PAYNOVAL",
   CARD_TOPUP_TO_PAYNOVAL: "CARD_TOPUP_TO_PAYNOVAL",
+  // Dépôt par demande d'argent Interac (2026-12-16).
+  INTERAC_COLLECTION_TO_PAYNOVAL: "INTERAC_COLLECTION_TO_PAYNOVAL",
 });
 
 const ALL_EXTERNAL_FLOWS = new Set([
@@ -163,6 +167,7 @@ function normalizeProviderAlias(v) {
      normalisé, donc non reconnu — il ne peut plus apparier aucun flux. */
 
   if (["card", "visa", "stripe", "visa_direct"].includes(s)) return s;
+  if (["interac", "e_transfer", "e-transfer", "etransfer"].includes(s)) return "interac";
 
   if (["paynoval", "internal"].includes(s)) return "paynoval";
 
@@ -177,6 +182,7 @@ function normalizeFundsOrDestination(v) {
   if (["mobilemoney", "mobile_money", "momo"].includes(s)) return "mobilemoney";
   /* « bank » / « banque » retirés le 2026-09-10 — voir ci-dessus. */
   if (["card", "visa", "stripe", "visa_direct"].includes(s)) return s;
+  if (["interac", "e_transfer", "e-transfer", "etransfer"].includes(s)) return "interac";
   if (["paynoval", "internal"].includes(s)) return "paynoval";
 
   return s;
@@ -236,6 +242,20 @@ function resolveExternalFlow(body = {}) {
     action === "deposit"
   ) {
     return INBOUND_EXTERNAL_FLOWS.CARD_TOPUP_TO_PAYNOVAL;
+  }
+
+  /**
+   * Interac (2026-12-16) : RETRAIT vers ses propres coordonnées et DÉPÔT par
+   * demande d'argent. `normalizeAction` ramène « send » à « withdraw » : la
+   * différence retrait / transfert à un tiers est tranchée par le TYPE
+   * d'opération, et `validateInteracRail` (corridorValidation) refuse tout
+   * Interac qui n'est pas un retrait vers soi.
+   */
+  if (funds === "paynoval" && destination === "interac" && action === "withdraw") {
+    return OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_INTERAC_PAYOUT;
+  }
+  if (funds === "interac" && destination === "paynoval" && action === "deposit") {
+    return INBOUND_EXTERNAL_FLOWS.INTERAC_COLLECTION_TO_PAYNOVAL;
   }
 
   return "UNKNOWN_FLOW";
@@ -312,6 +332,13 @@ function resolveProviderForFlow(flow, body = {}) {
     flow === INBOUND_EXTERNAL_FLOWS.CARD_TOPUP_TO_PAYNOVAL
   ) {
     return "visa_direct";
+  }
+
+  if (
+    flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_INTERAC_PAYOUT ||
+    flow === INBOUND_EXTERNAL_FLOWS.INTERAC_COLLECTION_TO_PAYNOVAL
+  ) {
+    return "interac";
   }
 
   return hinted || "paynoval";

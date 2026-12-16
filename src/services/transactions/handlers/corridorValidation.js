@@ -56,6 +56,8 @@ const createError = require("http-errors");
  */
 const MOBILE_MONEY = "mobilemoney";
 const CARD = "card";
+// Virement Interac (2026-12-16) : comptes du Canada, en CAD, dépôt et retrait vers soi.
+const INTERAC = "interac";
 
 const COUNTRY_RULES = {
   "cote d'ivoire": {
@@ -231,8 +233,8 @@ const COUNTRY_RULES = {
     region: "america",
     accountOpening: true,
     transferPayoutRails: [CARD],
-    depositRails: [CARD],
-    withdrawRails: [CARD],
+    depositRails: [CARD, INTERAC],
+    withdrawRails: [CARD, INTERAC],
     aliases: ["canada", "ca", "can"],
     currency: "CAD",
     callingCodes: ["1"],
@@ -1045,6 +1047,41 @@ function validateInternalPaynovalCorridor({
   };
 }
 
+/**
+ * VIREMENT INTERAC (2026-12-16) — dépôt et retrait d'un compte du CANADA, en
+ * CAD, vers / depuis SES PROPRES coordonnées. Jamais un transfert à un tiers :
+ * un « TRANSFER » ou un « send » sans type est refusé (le flux, lui, ne
+ * distingue pas — voir `flowHelpers.resolveExternalFlow`). Le pays et la devise
+ * viennent du PROFIL, l'appelant ne peut que les confirmer.
+ */
+function validateInteracRail({ body = {}, user = null, selectedCountry, currency, direction }) {
+  const accountCountry = getCountryKey(extractUserCountry(user || {}));
+  if (accountCountry !== "canada") {
+    fail(422, "INTERAC_NOT_AVAILABLE_FOR_COUNTRY", "Interac est réservé aux comptes du Canada.");
+  }
+  if (selectedCountry && getCountryKey(selectedCountry) && getCountryKey(selectedCountry) !== "canada") {
+    fail(422, "INTERAC_NOT_AVAILABLE_FOR_COUNTRY", "Interac est réservé aux comptes du Canada.");
+  }
+  if (normalizeCurrency(currency) !== "CAD") {
+    fail(422, "INTERAC_CURRENCY_NOT_SUPPORTED", "Interac fonctionne en dollars canadiens seulement.");
+  }
+
+  if (direction === "target") {
+    const txType = String(body.txType || body.transactionType || "").trim().toUpperCase();
+    const action = String(body.action || "").trim().toLowerCase();
+    const isWithdraw = txType ? txType === "WITHDRAW" : action === "withdraw";
+    if (!isWithdraw) {
+      fail(422, "INTERAC_WITHDRAW_ONLY", "Par Interac, vous ne pouvez retirer que vers vos propres coordonnées.");
+    }
+  }
+
+  return {
+    country: "canada",
+    currency: "CAD",
+    snapshot: { rail: INTERAC, direction, ownContactOnly: true },
+  };
+}
+
 function validateOutboundExternalCorridor({
   flow,
   body = {},
@@ -1081,6 +1118,8 @@ function validateOutboundExternalCorridor({
       direction: "target",
       flow,
     });
+  } else if (flow === "PAYNOVAL_TO_INTERAC_PAYOUT") {
+    target = validateInteracRail({ body, user: senderUser, selectedCountry: toCountry, currency: currencyTarget, direction: "target" });
   } else {
     fail(
       400,
@@ -1097,8 +1136,14 @@ function validateOutboundExternalCorridor({
    * d'Ivoire — aucune carte en Afrique).
    */
   // Same test as the branch above: it chose the card rail or the mobile money one.
-  const payoutRail = flow === "PAYNOVAL_TO_CARD_PAYOUT" || (flow !== "PAYNOVAL_TO_MOBILEMONEY_PAYOUT" && destination === "card") ? CARD : MOBILE_MONEY;
-  const isWithdrawal = String(body.action || "").trim().toLowerCase() === "withdraw";
+  const payoutRail =
+    flow === "PAYNOVAL_TO_INTERAC_PAYOUT"
+      ? INTERAC
+      : flow === "PAYNOVAL_TO_CARD_PAYOUT" || (flow !== "PAYNOVAL_TO_MOBILEMONEY_PAYOUT" && destination === "card")
+        ? CARD
+        : MOBILE_MONEY;
+  // Interac n'est JAMAIS un transfert à un tiers (`validateInteracRail`).
+  const isWithdrawal = payoutRail === INTERAC || String(body.action || "").trim().toLowerCase() === "withdraw";
   assertCountryCapability({
     country: target.country,
     capability: isWithdrawal ? "withdrawRails" : "transferPayoutRails",
@@ -1169,6 +1214,8 @@ function validateInboundExternalCorridor({
       direction: "source",
       flow,
     });
+  } else if (flow === "INTERAC_COLLECTION_TO_PAYNOVAL") {
+    source = validateInteracRail({ body, user: receiverUser, selectedCountry: fromCountry, currency: currencySource, direction: "source" });
   } else {
     fail(
       400,
@@ -1181,7 +1228,7 @@ function validateInboundExternalCorridor({
   assertCountryCapability({
     country: source.country,
     capability: "depositRails",
-    rail: flow === "CARD_TOPUP_TO_PAYNOVAL" ? CARD : MOBILE_MONEY,
+    rail: flow === "CARD_TOPUP_TO_PAYNOVAL" ? CARD : flow === "INTERAC_COLLECTION_TO_PAYNOVAL" ? INTERAC : MOBILE_MONEY,
     code: "DEPOSIT_RAIL_NOT_AVAILABLE_FOR_COUNTRY",
     message: "Ce moyen de dépôt n’est pas disponible pour ce pays.",
   });
@@ -1212,6 +1259,7 @@ function validateInboundExternalCorridor({
 }
 
 module.exports = {
+  validateInteracRail,
   COUNTRY_RULES,
   assertCountryCapability,
   getCountryRegion,

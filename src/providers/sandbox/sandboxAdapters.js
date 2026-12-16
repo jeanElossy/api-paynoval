@@ -209,7 +209,7 @@ function getSandboxAdapter({ rail, realAdapter, deps = null }) {
   const normalizedRail =
     rail === "mobile_money" || rail === "mobile-money" ? "mobilemoney" : rail;
 
-  if (normalizedRail !== "mobilemoney" && normalizedRail !== "card") {
+  if (normalizedRail !== "mobilemoney" && normalizedRail !== "card" && normalizedRail !== "interac") {
     throw sandboxError(
       `Rail ${rail} non simulé.`,
       "SANDBOX_RAIL_UNSUPPORTED",
