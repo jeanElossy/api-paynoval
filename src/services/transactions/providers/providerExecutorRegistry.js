@@ -23,6 +23,7 @@ const {
   executeCardPayout,
   startCardTopup,
 } = require("./cardExecutor");
+const { executeInteracPayout, startInteracCollection } = require("./interacExecutor");
 
 const FLOWS = Object.freeze({
   PAYNOVAL_TO_MOBILEMONEY_PAYOUT: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
@@ -31,6 +32,10 @@ const FLOWS = Object.freeze({
 
   PAYNOVAL_TO_CARD_PAYOUT: "PAYNOVAL_TO_CARD_PAYOUT",
   CARD_TOPUP_TO_PAYNOVAL: "CARD_TOPUP_TO_PAYNOVAL",
+
+  // Interac (2026-12-16).
+  PAYNOVAL_TO_INTERAC_PAYOUT: "PAYNOVAL_TO_INTERAC_PAYOUT",
+  INTERAC_COLLECTION_TO_PAYNOVAL: "INTERAC_COLLECTION_TO_PAYNOVAL",
 });
 
 function norm(v) {
@@ -160,6 +165,20 @@ function resolveMobileMoneyExecutor(flow, provider) {
  * transaction exécutée par un chemin que personne n'a choisi.
  */
 
+/**
+ * Interac (2026-12-16) : un seul prestataire, Interac en direct. Le
+ * prestataire n'est JAMAIS lu de l'appelant : le flux suffit.
+ */
+function resolveInteracExecutor(flow) {
+  if (flow === FLOWS.PAYNOVAL_TO_INTERAC_PAYOUT) {
+    return { execute: executeInteracPayout, rail: "interac", provider: "interac" };
+  }
+  if (flow === FLOWS.INTERAC_COLLECTION_TO_PAYNOVAL) {
+    return { execute: startInteracCollection, rail: "interac", provider: "interac" };
+  }
+  return null;
+}
+
 function resolveCardExecutor(flow, provider) {
   if (
     flow !== FLOWS.PAYNOVAL_TO_CARD_PAYOUT &&
@@ -211,6 +230,7 @@ function resolveExecutor({ flow, provider } = {}) {
   return (
     resolveMobileMoneyExecutor(f, p) ||
     resolveCardExecutor(f, p) ||
+    resolveInteracExecutor(f) ||
     null
   );
 }

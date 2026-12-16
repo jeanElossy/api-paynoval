@@ -285,6 +285,16 @@ Décision de l'utilisateur : TOUT ordre mobile money réel (encaissement, versem
 - **Pas encore fait** (lots suivants) : Interac ; affichage de la consigne et saisie du code sur la page publique de cagnotte (site public : accord de l'utilisateur).
 - Gardes : `test/monerails/*.test.js`.
 
+## Rail Interac — lot 1 (2026-12-16)
+
+Plan complet : `../.claude/memory/decisions.md` (« Rail Interac : plan en lots »). Virement Interac pour les comptes du CANADA, en CAD : DÉPÔT par demande d'argent (`INTERAC_COLLECTION_TO_PAYNOVAL`) et RETRAIT vers SES PROPRES coordonnées (`PAYNOVAL_TO_INTERAC_PAYOUT`) — jamais un transfert à un tiers (`validateInteracRail` refuse `INTERAC_WITHDRAW_ONLY` ; `normalizeAction` ramène « send » à « withdraw », c'est le TYPE qui tranche). `COUNTRY_RULES.canada` : dépôt / retrait `card` + `interac` ; réception d'un transfert : carte seulement.
+
+- **Coordonnées** : e-mail et / ou téléphone VÉRIFIÉS du profil, fixés par le serveur dans `metadata.interacContact` (`services/transactions/shared/interacContact.js`), jamais une adresse du corps ; aucune ⇒ `409 INTERAC_CONTACT_MISSING` avant la réserve.
+- **Adaptateur** `providers/interac/interacAdapter.js` : interface commune ; chaque opération RÉELLE refuse `503 INTERAC_NOT_INTEGRATED` (aucun appel inventé tant que la spécification n'est pas fournie) ; relecture ⇒ « inconnu ». Simulation : `sandboxAdapters` sert le rail `interac`. Exécuteur `providers/interacExecutor.js` (prestataire jamais lu de l'appelant).
+- **Initiation** : Interac RÉEL refusé `503 INTERAC_UNAVAILABLE` AVANT toute réserve tant que `describeInterac().ready` est faux.
+- **Reste du lot 1** : grille de prix `DEPOSIT_INTERAC_CA` / `WITHDRAW_INTERAC_CA`, plafonds par rail `interac`, classification du contrôle de service (fichier COPIÉ À L'OCTET avec le backend), rapport de démarrage. Lots 2-5 : passerelle, Interac → mobile money, invités du Canada, app.
+- Garde : `test/interacRail.test.js`.
+
 ## Plafonds par opération — depuis le 2026-10-17
 
 `services/limits/` — ce que font Wise, Revolut et PayPal. Trois plafonds par **opération** (`DEPOSIT`, `WITHDRAW`, `TRANSFER`) × **rail** (`paynoval`, `mobilemoney`, `card`) × **devise** : par opération, sur **24 h glissantes**, sur **30 jours glissants**.
