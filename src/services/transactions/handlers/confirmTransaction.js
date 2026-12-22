@@ -524,23 +524,28 @@ function assertConfirmable({ req, tx, now }) {
   if (isAlreadyAutoCancelledOrFinal(tx)) {
     throw createError(
       410,
-      "Cette transaction a déjà été annulée automatiquement ou n’est plus confirmable."
+      "Cette transaction a déjà été annulée automatiquement ou n’est plus confirmable.",
+      { code: "TRANSACTION_NOT_CONFIRMABLE" }
     );
   }
 
   if (isExpiredBeforeConfirmation(tx, now)) {
     throw createError(
       410,
-      "Cette transaction a expiré. Elle sera annulée automatiquement."
+      "Cette transaction a expiré. Elle sera annulée automatiquement.",
+      { code: "TRANSACTION_EXPIRED" }
     );
   }
 
   if (tx.lockedUntil && tx.lockedUntil > now) {
+    // Fin du blocage transmise À PART (2026-12-22) : l'app l'affiche dans sa
+    // langue et à son heure locale ; le texte français reste pour le journal.
     throw createError(
       423,
       `Transaction bloquée, réessayez après ${tx.lockedUntil.toLocaleTimeString(
         "fr-FR"
-      )}`
+      )}`,
+      { code: "TRANSACTION_LOCKED", lockedUntil: tx.lockedUntil }
     );
   }
 
@@ -570,7 +575,8 @@ function assertConfirmable({ req, tx, now }) {
     if (String(tx.receiver) !== getAuthedUserId(req)) {
       throw createError(
         403,
-        "Vous n’êtes pas le destinataire de cette transaction"
+        "Vous n’êtes pas le destinataire de cette transaction",
+        { code: "NOT_TRANSACTION_RECIPIENT" }
       );
     }
   } else if (isOutboundExternalPayout(tx)) {
@@ -662,9 +668,11 @@ async function registerFailedAttempt({ transactionId, now }) {
       `Réponse incorrecte. Il vous reste ${
         MAX_CONFIRM_ATTEMPTS - attemptCount
       } essai(s).`,
-      // Lets clients tell a wrong answer from an expired session (no refresh
-      // + replay that would burn a second attempt).
-      { code: "SECURITY_ANSWER_INVALID" }
+      // `code` : une mauvaise réponse se distingue d'une session expirée (pas de
+      // rafraîchissement + rejeu qui brûlerait un second essai). `attemptsLeft`
+      // (2026-12-22) : le NOMBRE d'essais restants, à part — il n'existait que
+      // dans ce texte français, qu'un client anglophone lisait tel quel.
+      { code: "SECURITY_ANSWER_INVALID", attemptsLeft: MAX_CONFIRM_ATTEMPTS - attemptCount }
     );
   }
 
@@ -694,9 +702,13 @@ async function registerFailedAttempt({ transactionId, now }) {
     );
   }
 
+  // Le verrou que CETTE tentative a posé (ou celui posé en même temps par une
+  // autre) : sa fin part à part, l'app la dit dans sa langue.
+  const lockedUntil = locked?.lockedUntil || new Date(now.getTime() + LOCK_MINUTES * 60 * 1000);
   throw createError(
     423,
-    `Réponse incorrecte. Transaction bloquée ${LOCK_MINUTES} min.`
+    `Réponse incorrecte. Transaction bloquée ${LOCK_MINUTES} min.`,
+    { code: "TRANSACTION_LOCKED", lockedUntil, attemptsLeft: 0 }
   );
 }
 
