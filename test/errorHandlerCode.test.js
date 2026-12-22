@@ -94,3 +94,59 @@ test("confirm tags every wrong answer with SECURITY_ANSWER_INVALID", () => {
     assert.match(call, /SECURITY_ANSWER_INVALID/);
   }
 });
+
+/**
+ * Essais restants et fin du blocage, À PART du texte (2026-12-22). Le nombre
+ * d'essais n'existait que dans le message français : un client anglophone le
+ * lisait en français. L'app compose désormais sa phrase dans sa langue.
+ */
+const confirmSource = () =>
+  fs.readFileSync(
+    path.join(__dirname, "..", "src", "services", "transactions", "handlers", "confirmTransaction.js"),
+    "utf8"
+  );
+
+test("a wrong answer carries the attempts left as a number", () => {
+  const { statusCode, body } = run(
+    createError(401, "Réponse incorrecte. Il vous reste 3 essai(s).", { code: "SECURITY_ANSWER_INVALID", attemptsLeft: 3 })
+  );
+  assert.equal(statusCode, 401);
+  assert.equal(body.code, "SECURITY_ANSWER_INVALID");
+  assert.equal(body.attemptsLeft, 3);
+});
+
+test("a lock carries its end as an ISO date, nothing else", () => {
+  const until = new Date("2026-12-22T15:40:00.000Z");
+  const { statusCode, body } = run(
+    createError(423, "Transaction bloquée.", { code: "TRANSACTION_LOCKED", lockedUntil: until, attemptsLeft: 0 })
+  );
+  assert.equal(statusCode, 423);
+  assert.equal(body.code, "TRANSACTION_LOCKED");
+  assert.equal(body.lockedUntil, "2026-12-22T15:40:00.000Z");
+  assert.equal(body.attemptsLeft, 0);
+});
+
+test("an unreadable lock end is never sent", () => {
+  const { body } = run(createError(423, "Transaction bloquée.", { code: "TRANSACTION_LOCKED", lockedUntil: new Date("x") }));
+  assert.equal(body.lockedUntil, undefined);
+  assert.equal(run(createError(423, "x", { lockedUntil: "demain" })).body.lockedUntil, undefined);
+});
+
+test("confirm: the counted wrong answer sends the attempts left", () => {
+  const src = confirmSource();
+  const start = src.indexOf("async function registerFailedAttempt(");
+  assert.ok(start > -1);
+  const body = src.slice(start, src.indexOf("\n}\n", start));
+  assert.match(body, /code: "SECURITY_ANSWER_INVALID", attemptsLeft: MAX_CONFIRM_ATTEMPTS - attemptCount/);
+  assert.match(body, /code: "TRANSACTION_LOCKED", lockedUntil, attemptsLeft: 0/);
+});
+
+test("confirm: every 423 and 410 carries its code", () => {
+  const src = confirmSource();
+  const locks = [...src.matchAll(/createError\(\s*423,[\s\S]*?\)\s*;/g)].map((m) => m[0]);
+  assert.ok(locks.length >= 2, `found ${locks.length}`);
+  for (const call of locks) assert.match(call, /code: "TRANSACTION_LOCKED", lockedUntil/);
+  const gone = [...src.matchAll(/createError\(\s*410,[\s\S]*?\)\s*;/g)].map((m) => m[0]);
+  assert.ok(gone.length >= 2, `found ${gone.length}`);
+  for (const call of gone) assert.match(call, /code: "TRANSACTION_(EXPIRED|NOT_CONFIRMABLE)"/);
+});

@@ -50,6 +50,11 @@ module.exports = (err, req, res, next) => {
   // Réclamation d'un transfert (2026-11-04) : essais restants sur le lien, un
   // simple nombre — rien qui renseigne sur la réponse ou le code.
   if (Number.isInteger(err.attemptsLeft) && err.attemptsLeft >= 0) response.attemptsLeft = err.attemptsLeft;
+  // Confirmation bloquée après trop de mauvaises réponses (2026-12-22) : la fin
+  // du blocage, en date ISO — l'heure seule, jamais la réponse ni le code.
+  if (err.lockedUntil instanceof Date && Number.isFinite(err.lockedUntil.getTime())) {
+    response.lockedUntil = err.lockedUntil.toISOString();
+  }
   // Plafond du premier envoi vers un numéro (2026-12-15) : montant et devise du
   // plafond, rien d'autre — l'app l'affiche sans le deviner.
   if (Number.isFinite(err.limit) && /^[A-Z]{3}$/.test(String(err.limitCurrency || ""))) {
