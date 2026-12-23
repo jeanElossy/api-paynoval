@@ -12,6 +12,8 @@ const { resoudreTypeExterne, exigeQuestionDeSecurite, typeOperationPourSens } = 
 
 const runtime = require("../shared/runtime");
 const { openStepUpReview } = require("../../risk/stepUpReview");
+const { getLimitService } = require("../../limits/limitService");
+const { operationsOfTransaction, railOfTransaction } = require("../../limits/limitUsage");
 const { validationService, logTransaction, logger, normCur, generateTransactionRef, reserveSenderFunds, normalizePricingSnapshot, normalizeTreasurySystemType, startTxSession, maybeSessionOpts, runInTransaction, safeAbort, safeEndSession } = runtime;
 
 /**
@@ -1001,6 +1003,18 @@ async function initiateOutboundExternal(req, res, next) {
      */
     const tx = await runInTransaction(session, async (sess) => {
       const sessOpts = maybeSessionOpts(sess);
+      const txSession = sessOpts.session || null;
+      const assertWithinLimits = (transactionId = null) =>
+        getLimitService().assertWithinLimits({
+          userId: senderUser._id,
+          operation: operationsOfTransaction({ flow, operationType })[0],
+          rail: railOfTransaction({ flow }),
+          currency: currencySourceISO,
+          amount: pricingCtx.amountSourceStd,
+          transactionId,
+          session: txSession,
+        });
+      if (!txSession) await assertWithinLimits();
 
       const [tx] = await Transaction.create(
         [
@@ -1161,6 +1175,9 @@ async function initiateOutboundExternal(req, res, next) {
         currency: currencySourceISO,
         session: sess,
       });
+
+      // Plafonds revérifiés ICI, où deux envois simultanés se suivent (2026-12-23).
+      if (txSession) await assertWithinLimits(tx._id);
 
       tx.fundsReserved = true;
       tx.fundsReservedAt = new Date();

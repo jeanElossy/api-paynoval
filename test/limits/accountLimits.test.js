@@ -64,7 +64,8 @@ test("missing override currency ⇒ the account currency", () => {
 function service(loadAccount, rows = []) {
   return createLimitService({
     now: () => Date.parse("2026-10-18T12:00:00Z"),
-    loadAccount,
+    // Le service lit les plafonds du compte ET la période d'un nouveau téléphone.
+    loadAccount: async () => ({ limits: await loadAccount() }),
     policyService: { getActivePolicy: async () => ({ limits: DEFAULT_LIMITS, version: 0, source: "default" }) },
     models: { Transaction: { find: () => ({ select: () => ({ lean: async () => rows }) }) }, CagnotteSettlement: null },
   });

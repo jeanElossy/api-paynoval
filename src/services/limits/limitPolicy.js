@@ -23,6 +23,8 @@ const LIMIT_CODES = Object.freeze({
   PER_TRANSACTION: "LIMIT_PER_TRANSACTION",
   ROLLING_24H: "LIMIT_ROLLING_24H",
   ROLLING_30D: "LIMIT_ROLLING_30D",
+  /** Total de sortie réduit pendant 24 h (`newPhoneLimit.js`). */
+  NEW_PHONE: "LIMIT_NEW_PHONE",
 });
 
 const CURRENCY_RE = /^[A-Z]{3}$/;
@@ -175,15 +177,16 @@ const formatAmount = (value) =>
 function describeLimitRefusal(verdict, currencySymbol = "") {
   const sym = String(currencySymbol || verdict?.view?.currency || "").trim();
   const amount = (v) => `${formatAmount(v)} ${sym}`.trim();
-  const when = verdict?.releasesAt
-    ? ` Il se libère progressivement à partir du ${new Date(verdict.releasesAt).toLocaleString("fr-FR", {
+  const at = verdict?.releasesAt
+    ? `${new Date(verdict.releasesAt).toLocaleString("fr-FR", {
         day: "2-digit",
         month: "long",
         hour: "2-digit",
         minute: "2-digit",
         timeZone: "UTC",
-      })} (UTC).`
+      })} (UTC)`
     : "";
+  const when = at ? ` Il se libère progressivement à partir du ${at}.` : "";
 
   switch (verdict?.code) {
     case LIMIT_CODES.PER_TRANSACTION:
@@ -192,6 +195,11 @@ function describeLimitRefusal(verdict, currencySymbol = "") {
       return `Plafond sur 24 heures atteint (${amount(verdict.limit)}). Il vous reste ${amount(verdict.remaining)}.${when}`;
     case LIMIT_CODES.ROLLING_30D:
       return `Plafond sur 30 jours atteint (${amount(verdict.limit)}). Il vous reste ${amount(verdict.remaining)}.${when}`;
+    case LIMIT_CODES.NEW_PHONE:
+      return (
+        `Nouveau téléphone : pour protéger votre compte, vos envois et retraits sont limités à ${amount(verdict.limit)} au total ` +
+        `pendant 24 heures. Il vous reste ${amount(verdict.remaining)}.${at ? ` Limite levée le ${at}.` : ""}`
+      );
     default:
       return "Opération non autorisée : plafond atteint.";
   }

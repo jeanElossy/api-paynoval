@@ -47,6 +47,9 @@ module.exports = (err, req, res, next) => {
 
   // Détails pour la validation (ex: Joi, celebrate, etc.)
   if (err.details) response.errors = err.details;
+  // Plafond atteint à la réservation (2026-12-23) : montants et date nommés, au
+  // même endroit que le refus d'`aml.js` — l'app les affiche sans les deviner.
+  if (err.details && /^LIMIT_/.test(response.code || '')) response.details = err.details;
   // Réclamation d'un transfert (2026-11-04) : essais restants sur le lien, un
   // simple nombre — rien qui renseigne sur la réponse ou le code.
   if (Number.isInteger(err.attemptsLeft) && err.attemptsLeft >= 0) response.attemptsLeft = err.attemptsLeft;

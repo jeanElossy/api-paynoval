@@ -68,6 +68,7 @@ Quatre index portent à eux seuls toutes les garanties testées ici :
 | `wallet.concurrency.test.js` | même portefeuille · même utilisateur | `NO DOUBLE DEBIT` |
 | `ledger.concurrency.test.js` | même transaction | `NO DOUBLE CREDIT` · `NO INCONSISTENT LEDGER` |
 | `idempotency.concurrency.test.js` | même clé · même référence prestataire | `NO LOST TRANSACTION` |
+| `limits.concurrency.test.js` | même compte, plafonds 24 h et nouveau téléphone | `NO LIMIT OVERFLOW` |
 | `cagnotteVault.concurrency.test.js` | même coffre de cagnotte | `NO GOAL OVERFLOW` · `NO VAULT OVERDRAFT` · `NO CREDIT AFTER CLOSE` · `NO DOUBLE REVERSAL` |
 
 > ⚠️ **Depuis le 2026-09-15, le harnais exige aussi `MONGO_URI_PRICING`.**
