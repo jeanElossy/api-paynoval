@@ -647,7 +647,7 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
             availableAmount: creditAmount,
           },
         },
-        { new: true, session }
+        { returnDocument: "after", session }
       );
 
       if (!updatedUserWallet) {

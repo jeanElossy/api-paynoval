@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Vue d'ensemble
 
-`paynoval-transactions-service` (« TX Core ») est le micro-service financier de PayNoval : il détient les soldes, le grand livre et la machine à états des transactions. Node 20, CommonJS, Express 4, Mongoose 7. **Pas de TypeScript, pas d'étape de build, pas de linter configuré.**
+`paynoval-transactions-service` (« TX Core ») est le micro-service financier de PayNoval : il détient les soldes, le grand livre et la machine à états des transactions. Node 20, CommonJS, Express 4, Mongoose 9 (depuis le 2026-12-23 ; règles : `test/mongooseNine.test.js`). **Pas de TypeScript, pas d'étape de build, pas de linter configuré.**
 
 Il n'héberge **pas** le back-office admin (qui reste dans le backend principal) : il expose des routes utilisateur protégées par JWT et des routes `/internal/*` protégées par token interne, appelées par le backend principal et l'API Gateway.
 

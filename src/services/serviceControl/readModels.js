@@ -13,10 +13,10 @@
 const mongoose = require("mongoose");
 
 function readOnly(schema, label) {
-  const refuse = function refuse(next) {
+  const refuse = function refuse() {
     const err = new Error(`${label} : lecture seule dans Tx-Core (le backend est le seul écrivain).`);
     err.code = "SERVICE_CONTROL_READ_ONLY";
-    return next(err);
+    throw err;
   };
   schema.pre("save", refuse);
   for (const op of ["updateOne", "updateMany", "findOneAndUpdate", "replaceOne", "findOneAndReplace", "deleteMany", "findOneAndDelete"]) {

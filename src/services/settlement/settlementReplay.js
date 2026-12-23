@@ -85,7 +85,7 @@ async function takeForReplay(record, { now, leaseMs }) {
       $set: { status: "processing", startedAt: new Date(now), lastError: null },
       $inc: { attempts: 1 },
     },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
 }
 

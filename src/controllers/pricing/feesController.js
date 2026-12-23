@@ -388,7 +388,7 @@ exports.updateFee = async (req, res) => {
     if (payload.fixedAmount !== undefined) payload.fixedAmount = toNumber(payload.fixedAmount, 0);
 
     const fee = await modeleFee().findByIdAndUpdate(req.params.id, payload, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
 

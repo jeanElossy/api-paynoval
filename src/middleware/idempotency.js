@@ -241,7 +241,7 @@ function idempotency({ required } = {}) {
       const taken = await IdempotencyRecord.findOneAndUpdate(
         { scope, key: rawKey, status: "in_progress", startedAt: existing.startedAt },
         { $set: { startedAt: new Date(), requestFingerprint: fingerprint } },
-        { new: true }
+        { returnDocument: "after" }
       );
 
       if (!taken) {

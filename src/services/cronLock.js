@@ -127,7 +127,7 @@ async function acquire(jobName, { ttlMs = DEFAULT_TTL_MS, model = null } = {}) {
   const taken = await m.findOneAndUpdate(
     buildAcquireFilter(jobName, now),
     buildAcquireUpdate(token, now, ttlMs),
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (taken) return token;

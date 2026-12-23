@@ -147,7 +147,7 @@ function createRiskPolicyService({ getModel, now = () => Date.now(), logger = co
       const rejected = await Model.findOneAndUpdate(
         guard,
         { $set: { status: "rejected", rejectedBy: { ...actor, at }, rejectionReason: motif } },
-        { new: true }
+        { returnDocument: "after" }
       );
       if (!rejected) throw httpError(409, "RISK_POLICY_DECISION_REFUSED", "Décision refusée : une autre personne doit trancher une version en attente.");
       return rejected;
@@ -161,7 +161,7 @@ function createRiskPolicyService({ getModel, now = () => Date.now(), logger = co
     const approved = await Model.findOneAndUpdate(
       guard,
       { $set: { status: "active", approvedBy: { ...actor, at }, activatedAt: at } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!approved) {

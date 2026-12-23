@@ -131,7 +131,7 @@ function makeGuestRefundRepo() {
       return Refund.findOneAndUpdate(
         { _id: id, status: { $in: fromStatuses } },
         { $set: { status: toStatus, ...set } },
-        { new: true }
+        { returnDocument: "after" }
       ).lean();
     },
 
@@ -148,7 +148,7 @@ function makeGuestRefundRepo() {
         const flipped = await Refund.findOneAndUpdate(
           { _id: refund._id, status: { $in: OPEN_STATUSES } },
           { $set: { status: STATUS.REVERSED, "payout.settledAt": at, "payout.lastError": error } },
-          { new: true, session }
+          { returnDocument: "after", session }
         );
 
         if (!flipped) return false;

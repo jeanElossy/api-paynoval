@@ -109,7 +109,7 @@ function createRegulatoryReportService({ getModel, getUserModel, now = () => Dat
     const doc = await Model().findOneAndUpdate(
       { _id: id, status: { $in: from }, ...extraFilter },
       { $set: set, $push: { history: entry } },
-      { new: true }
+      { returnDocument: "after" }
     ).lean();
     if (doc) return publicReport(doc);
     const exists = await Model().exists({ _id: id });

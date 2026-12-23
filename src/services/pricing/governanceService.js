@@ -174,7 +174,7 @@ async function publish({ request, actor }) {
     rule = await modelePricingRule().findOneAndUpdate(
       { _id: request.ruleId, currentVersion: request.baseVersion },
       update,
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
 
     if (!rule) {
@@ -248,7 +248,7 @@ async function applyChangeRequest({ requestId, actor, breakGlass, getMarketRate 
         },
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!reserved) {
@@ -271,7 +271,7 @@ async function applyChangeRequest({ requestId, actor, breakGlass, getMarketRate 
           error: null,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     return { request: applied, rule: published, version };
@@ -334,7 +334,7 @@ async function retryApply({ requestId, actor }) {
           error: null,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     return { request: applied, rule, version };
@@ -358,7 +358,7 @@ async function retryApply({ requestId, actor }) {
         error: null,
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   return { request: applied, rule: published, version };

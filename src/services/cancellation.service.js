@@ -513,7 +513,7 @@ async function createManualReviewRefundRequest({
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       upsert: true,
       setDefaultsOnInsert: true,
       ...sessOpts,
@@ -537,7 +537,7 @@ async function markRefundRequestCompleted(refundRequest, session) {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       ...sessOpts,
     }
   );
@@ -560,7 +560,7 @@ async function markRefundRequestFailed(refundRequest, error, session) {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
       ...sessOpts,
     }
   );

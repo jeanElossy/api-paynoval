@@ -263,7 +263,7 @@ exports.update = async (req, res) => {
     const payload = buildPayload(req.body);
 
     const doc = await modeleFxRule().findByIdAndUpdate(req.params.id, payload, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
 

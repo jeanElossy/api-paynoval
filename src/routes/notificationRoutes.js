@@ -55,7 +55,7 @@ router.patch(
     const notif = await getNotificationModel().findOneAndUpdate(
       { _id: req.params.id, recipient: req.user.id },
       { read: true },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
 
     if (!notif) {

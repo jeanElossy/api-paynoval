@@ -224,7 +224,7 @@ async function registerFailure(claim, tx) {
   const after = await ClaimModel().findOneAndUpdate(
     { _id: claim._id, status: CLAIM_STATUSES.OPEN },
     { $inc: { failedAttempts: 1 } },
-    { new: true }
+    { returnDocument: "after" }
   ).lean();
 
   const failed = Number(after?.failedAttempts || rules.MAX_FAILED_ATTEMPTS);

@@ -147,32 +147,26 @@ fxRuleSchema.index({
   updatedAt: -1,
 });
 
-fxRuleSchema.pre("validate", function (next) {
-  try {
-    if (this.txType) this.txType = String(this.txType).trim().toUpperCase();
-    if (this.method) this.method = String(this.method).trim().toUpperCase();
-    if (this.provider) this.provider = String(this.provider).trim().toLowerCase();
-    if (this.country) this.country = String(this.country).trim().toLowerCase();
-    if (this.fromCountry) this.fromCountry = String(this.fromCountry).trim().toLowerCase();
-    if (this.toCountry) this.toCountry = String(this.toCountry).trim().toLowerCase();
-    if (this.fromCurrency) this.fromCurrency = String(this.fromCurrency).trim().toUpperCase();
-    if (this.toCurrency) this.toCurrency = String(this.toCurrency).trim().toUpperCase();
+fxRuleSchema.pre("validate", function () {
+  if (this.txType) this.txType = String(this.txType).trim().toUpperCase();
+  if (this.method) this.method = String(this.method).trim().toUpperCase();
+  if (this.provider) this.provider = String(this.provider).trim().toLowerCase();
+  if (this.country) this.country = String(this.country).trim().toLowerCase();
+  if (this.fromCountry) this.fromCountry = String(this.fromCountry).trim().toLowerCase();
+  if (this.toCountry) this.toCountry = String(this.toCountry).trim().toLowerCase();
+  if (this.fromCurrency) this.fromCurrency = String(this.fromCurrency).trim().toUpperCase();
+  if (this.toCurrency) this.toCurrency = String(this.toCurrency).trim().toUpperCase();
 
-    if (
-      this.maxAmount !== null &&
-      this.maxAmount !== undefined &&
-      Number(this.minAmount || 0) > Number(this.maxAmount)
-    ) {
-      return next(new Error("minAmount ne peut pas être supérieur à maxAmount"));
-    }
+  if (
+    this.maxAmount !== null &&
+    this.maxAmount !== undefined &&
+    Number(this.minAmount || 0) > Number(this.maxAmount)
+  ) {
+    throw new Error("minAmount ne peut pas être supérieur à maxAmount");
+  }
 
-    if (this.mode === "OVERRIDE" && !(Number(this.overrideRate) > 0)) {
-      return next(new Error("overrideRate doit être > 0 en mode OVERRIDE"));
-    }
-
-    next();
-  } catch (e) {
-    next(e);
+  if (this.mode === "OVERRIDE" && !(Number(this.overrideRate) > 0)) {
+    throw new Error("overrideRate doit être > 0 en mode OVERRIDE");
   }
 });
 

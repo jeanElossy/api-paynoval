@@ -145,7 +145,7 @@ exports.update = async (req, res) => {
     if (active !== undefined) update.active = !!active;
 
     const doc = await modeleExchangeRate().findByIdAndUpdate(req.params.id, update, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
 
@@ -389,7 +389,7 @@ async function updateRate(req, res) {
     const rate = await modeleExchangeRate().findByIdAndUpdate(
       req.params.id,
       req.body,
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!rate) {

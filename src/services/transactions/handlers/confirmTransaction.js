@@ -657,7 +657,7 @@ async function registerFailedAttempt({ transactionId, now }) {
   const updated = await Transaction.findOneAndUpdate(
     { _id: transactionId },
     { $inc: { attemptCount: 1 }, $set: { lastAttemptAt: now } },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   const attemptCount = Number(updated?.attemptCount || 0);
@@ -690,7 +690,7 @@ async function registerFailedAttempt({ transactionId, now }) {
         providerStatus: "LOCKED_TOO_MANY_ATTEMPTS",
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (locked) {

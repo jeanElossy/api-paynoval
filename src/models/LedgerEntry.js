@@ -204,9 +204,8 @@ ledgerEntrySchema.index(
  * précisément parce qu'elle a déjà été prise en défaut.
  */
 
-ledgerEntrySchema.pre("validate", function (next) {
+ledgerEntrySchema.pre("validate", function () {
   this.currency = normCurrency(this.currency);
-  next();
 });
 
 /**
@@ -248,13 +247,15 @@ ledgerEntrySchema.pre("validate", function (next) {
  * idiomatique de suppression.
  *
  * `test/ledgerImmutability.test.js` exerce les dix opérations et échoue si
- * l'une d'elles redevient possible.
+ * l'une d'elles redevient possible. Remesuré le 2026-12-23 sur le
+ * `mongoose@9.13.6` installé, contre une vraie base : mêmes refus, écriture
+ * intacte. Depuis Mongoose 9, une garde refuse en LEVANT (plus de `next`).
  *
  * Le filet pour ce qui reste hors de portée est la balance de vérification
  * (`services/ledger/doubleEntry.js`) — qui, depuis le 2026-09-03, SIGNALE ce
  * qu'elle ne sait pas lire au lieu de le compter pour zéro.
  */
-function refuseMutation(next) {
+function refuseMutation() {
   const err = new Error(
     "Une écriture du grand livre est IMMUABLE. Pour corriger, écrire une " +
       "contre-écriture (REVERSAL / ADJUSTMENT / REFUND) — jamais modifier " +
@@ -262,13 +263,13 @@ function refuseMutation(next) {
   );
   err.code = "LEDGER_ENTRY_IMMUTABLE";
   err.status = 500;
-  return next(err);
+  throw err;
 }
 
-ledgerEntrySchema.pre("save", function (next) {
+ledgerEntrySchema.pre("save", function () {
   // `isNew` distingue la création — seule écriture autorisée — de la mutation.
-  if (this.isNew) return next();
-  return refuseMutation(next);
+  if (this.isNew) return;
+  refuseMutation();
 });
 
 /**
@@ -304,8 +305,8 @@ for (const op of [
   "replaceOne",
   "findOneAndReplace",
 ]) {
-  ledgerEntrySchema.pre(op, function (next) {
-    return refuseMutation(next);
+  ledgerEntrySchema.pre(op, function () {
+    refuseMutation();
   });
 }
 
@@ -314,14 +315,14 @@ for (const op of [
  * modification laisse au moins une trace dans `updatedAt`, une suppression ne
  * laisse rien du tout.
  */
-function refuseSuppression(next) {
+function refuseSuppression() {
   const err = new Error(
     "Une écriture du grand livre ne se SUPPRIME pas. Utiliser une " +
       "contre-écriture."
   );
   err.code = "LEDGER_ENTRY_IMMUTABLE";
   err.status = 500;
-  return next(err);
+  throw err;
 }
 
 /**
@@ -343,14 +344,14 @@ function refuseSuppression(next) {
 ledgerEntrySchema.pre(
   "deleteOne",
   { document: true, query: true },
-  function (next) {
-    return refuseSuppression(next);
+  function () {
+    refuseSuppression();
   }
 );
 
 for (const op of ["deleteMany", "findOneAndDelete"]) {
-  ledgerEntrySchema.pre(op, function (next) {
-    return refuseSuppression(next);
+  ledgerEntrySchema.pre(op, function () {
+    refuseSuppression();
   });
 }
 

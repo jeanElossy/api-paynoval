@@ -102,12 +102,11 @@ schema.index({ tokenHash: 1 }, { unique: true });
 // par `npm run indexes:apply` — le démarrage le signale tant qu'il manque.
 schema.index({ sender: 1, mode: 1, recipientPhoneE164: 1 }, { name: "claim_sender_recipient_phone" });
 
-schema.pre("validate", function (next) {
+schema.pre("validate", function () {
   // Un code en clair n'a rien à faire sur un lien qui porte de l'argent réel.
   if (this.mode !== "sandbox" && this.sandboxOtp) {
-    return next(new Error("sandboxOtp interdit hors simulation"));
+    throw new Error("sandboxOtp interdit hors simulation");
   }
-  return next();
 });
 
 module.exports = (conn = mongoose) =>

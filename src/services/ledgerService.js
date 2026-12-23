@@ -489,7 +489,8 @@ async function createLedgerEntry({
  * partait « en une commande `insertMany`, atomique au niveau du lot ». C'est
  * FAUX sous Mongoose 7 : sans l'option `ordered`, `create` prend la branche
  * `Promise.all(args.map(doc => doc.$save()))` (`lib/model.js`), soit N
- * insertions INDÉPENDANTES et PARALLÈLES. Vérifié sur mongoose 7.8.12.
+ * insertions INDÉPENDANTES et PARALLÈLES. Vérifié sur mongoose 7.8.12, et
+ * toujours vrai en 9.13.6 (avec une session, `create` refuse même le lot).
  *
  * Deux conséquences, toutes deux contraires à l'intention du module :
  *   - hors transaction, une panne entre les deux jambes laissait une écriture
