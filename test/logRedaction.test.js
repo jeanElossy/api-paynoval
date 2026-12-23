@@ -40,6 +40,14 @@ test("un info winston est masqué par clé PUIS par valeur", () => {
   assert.notEqual(info.ctx.password, "x");
 });
 
+test("tout champ dont le nom finit par « token » est masqué, même absent de la liste", () => {
+  // Constaté le 2026-12-23 : `twoFaToken` et les jetons de la connexion depuis un nouveau téléphone passaient en clair.
+  const out = redactSensitive({ twoFaToken: "a", checkToken: "b", trust_token: "c", tokenCount: 3 });
+  assert.equal(new Set([out.twoFaToken, out.checkToken, out.trust_token]).size, 1);
+  assert.notEqual(out.twoFaToken, "a");
+  assert.equal(out.tokenCount, 3);
+});
+
 test("console : chaque argument masqué, installation unique", () => {
   const out = [];
   const fake = { log: (...a) => out.push(a), info() {}, warn() {}, error() {}, debug() {} };
