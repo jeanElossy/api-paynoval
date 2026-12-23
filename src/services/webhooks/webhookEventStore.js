@@ -227,7 +227,7 @@ async function claimEvent(payload = {}, { now = Date.now, leaseMs = LEASE_MS } =
       $set: { status: "processing", startedAt: new Date(now()), lastError: null },
       $inc: { attempts: 1 },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!repris) {

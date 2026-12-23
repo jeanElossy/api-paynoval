@@ -197,7 +197,7 @@ async function openPosition({ Model, vaultId, cagnotteId, currency, mode }) {
   const doc = await Model.findOneAndUpdate(
     { vaultId: vId },
     { $setOnInsert: { vaultId: vId, cagnotteId: cId, currency: cur, mode, origin: "live" } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
   );
 
   return assertPositionIdentity(doc, { cagnotteId: cId, currency: cur, mode });
@@ -234,7 +234,7 @@ async function creditPosition({
       $inc: { balance: inc, collected: inc, credited: inc },
       $set: { lastMovementAt: new Date() },
     },
-    { new: true, session }
+    { returnDocument: "after", session }
   );
 
   if (!updated) {
@@ -286,7 +286,7 @@ async function debitPosition({
   const updated = await Model.findOneAndUpdate(
     filter,
     { $inc: inc, $set: { lastMovementAt: new Date() } },
-    { new: true, session }
+    { returnDocument: "after", session }
   );
 
   if (!updated) {
@@ -315,7 +315,7 @@ async function reverseRefundDebit({ Model, vaultId, currency, amount, session })
   const updated = await Model.findOneAndUpdate(
     { vaultId: String(vaultId), currency: cur, [counter]: { $gte: pos } },
     { $inc: { balance: pos, collected: pos, [counter]: neg }, $set: { lastMovementAt: new Date() } },
-    { new: true, session }
+    { returnDocument: "after", session }
   );
 
   if (!updated) {
@@ -336,7 +336,7 @@ async function closePosition({ Model, vaultId, session }) {
   const updated = await Model.findOneAndUpdate(
     { vaultId: String(vaultId), closedAt: null },
     { $set: { closedAt: now, lastMovementAt: now } },
-    { new: true, session }
+    { returnDocument: "after", session }
   );
 
   if (updated) return updated;

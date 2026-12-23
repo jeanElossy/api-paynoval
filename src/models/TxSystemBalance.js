@@ -282,60 +282,54 @@ module.exports = function buildTxSystemBalanceModel(conn) {
     }
   );
 
-  TxSystemBalanceSchema.pre("validate", function preValidate(next) {
-    try {
-      this.systemType = cleanSystemType(this.systemType);
-      // Posé à la création seulement : `immutable` refuse toute écriture
-      // ultérieure, même sur un champ absent. Les comptes antérieurs sont
-      // marqués par `scripts/migrateAccountMode.js`.
-      if (this.isNew) {
-        this.mode = SANDBOX_SYSTEM_TYPES.has(this.systemType) ? "sandbox" : "live";
-      }
-      this.defaultCurrency = cleanCurrency(this.defaultCurrency || "CAD");
-
-      if (!this.managedCurrency) {
-        this.managedCurrency = defaultManagedCurrencyForSystemType(
-          this.systemType,
-          this.defaultCurrency
-        );
-      } else {
-        this.managedCurrency = String(this.managedCurrency).trim().toUpperCase();
-      }
-
-      if (this.managedCurrency !== "MULTI") {
-        this.managedCurrency = cleanCurrency(this.managedCurrency, this.defaultCurrency);
-      }
-
-      if (typeof this.balances !== "object" || this.balances == null || Array.isArray(this.balances)) {
-        this.balances = {};
-      }
-
-      const brut = this.get("balances", null, { getters: false }) || this.balances;
-
-      for (const [curRaw, amountRaw] of Object.entries(brut)) {
-        const cur = cleanCurrency(curRaw);
-        const amount = toDecimal128(amountRaw, cur);
-
-        if (this.managedCurrency !== "MULTI" && cur !== this.managedCurrency) {
-          throw new Error(
-            `Le treasury ${this.systemType} est mono-devise ${this.managedCurrency}, balance ${cur} interdite`
-          );
-        }
-
-        brut[cur] = amount;
-      }
-
-      if (brut[this.defaultCurrency] == null) {
-        brut[this.defaultCurrency] = toDecimal128(0, this.defaultCurrency);
-      }
-
-      this.set("balances", brut);
-      this.markModified("balances");
-
-      next();
-    } catch (err) {
-      next(err);
+  TxSystemBalanceSchema.pre("validate", function preValidate() {
+    this.systemType = cleanSystemType(this.systemType);
+    // Posé à la création seulement : `immutable` refuse toute écriture
+    // ultérieure, même sur un champ absent. Les comptes antérieurs sont
+    // marqués par `scripts/migrateAccountMode.js`.
+    if (this.isNew) {
+      this.mode = SANDBOX_SYSTEM_TYPES.has(this.systemType) ? "sandbox" : "live";
     }
+    this.defaultCurrency = cleanCurrency(this.defaultCurrency || "CAD");
+
+    if (!this.managedCurrency) {
+      this.managedCurrency = defaultManagedCurrencyForSystemType(
+        this.systemType,
+        this.defaultCurrency
+      );
+    } else {
+      this.managedCurrency = String(this.managedCurrency).trim().toUpperCase();
+    }
+
+    if (this.managedCurrency !== "MULTI") {
+      this.managedCurrency = cleanCurrency(this.managedCurrency, this.defaultCurrency);
+    }
+
+    if (typeof this.balances !== "object" || this.balances == null || Array.isArray(this.balances)) {
+      this.balances = {};
+    }
+
+    const brut = this.get("balances", null, { getters: false }) || this.balances;
+
+    for (const [curRaw, amountRaw] of Object.entries(brut)) {
+      const cur = cleanCurrency(curRaw);
+      const amount = toDecimal128(amountRaw, cur);
+
+      if (this.managedCurrency !== "MULTI" && cur !== this.managedCurrency) {
+        throw new Error(
+          `Le treasury ${this.systemType} est mono-devise ${this.managedCurrency}, balance ${cur} interdite`
+        );
+      }
+
+      brut[cur] = amount;
+    }
+
+    if (brut[this.defaultCurrency] == null) {
+      brut[this.defaultCurrency] = toDecimal128(0, this.defaultCurrency);
+    }
+
+    this.set("balances", brut);
+    this.markModified("balances");
   });
 
   TxSystemBalanceSchema.statics.findSystemWallet = async function (
@@ -498,7 +492,7 @@ module.exports = function buildTxSystemBalanceModel(conn) {
           },
         },
       },
-      { new: true, session }
+      { returnDocument: "after", session }
     );
 
     return updated;
@@ -571,7 +565,7 @@ module.exports = function buildTxSystemBalanceModel(conn) {
           },
         },
       },
-      { new: true, session }
+      { returnDocument: "after", session }
     );
 
     if (!updated) {

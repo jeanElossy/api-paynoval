@@ -479,7 +479,7 @@ async function debitPayerWallet({ TxWalletBalance, userId, currency, amount, mod
     // Portefeuille du mode de la cagnotte : jamais d'argent d'un monde à l'autre.
     { _id: wallet._id, ...modeMatchFilter(mode), amount: { $gte: dec }, availableAmount: { $gte: dec } },
     { $inc: { amount: decimal(amount, currency, { negative: true }), availableAmount: decimal(amount, currency, { negative: true }) } },
-    { new: true, session }
+    { returnDocument: "after", session }
   );
 
   if (!updated) {
@@ -582,7 +582,7 @@ const settleCagnotteParticipation = asyncHandler(async (req, res) => {
       const quote = await Quote.findOneAndUpdate(
         { quoteId, userId, cagnotteId, vaultId, status: "ACTIVE", expiresAt: { $gt: now } },
         { $set: { status: "USED", usedAt: now, usedByReference: ref } },
-        { new: true, session }
+        { returnDocument: "after", session }
       );
 
       if (!quote) {
@@ -865,7 +865,7 @@ const refundCagnotteParticipation = asyncHandler(async (req, res) => {
             availableAmount: decimal(amounts.refundSource, S),
           },
         },
-        { new: true, session }
+        { returnDocument: "after", session }
       );
 
       if (!wallet) {

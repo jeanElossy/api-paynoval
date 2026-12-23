@@ -42,7 +42,7 @@ function memoryModel() {
       if (!doc) return null;
       const before = { ...doc };
       Object.assign(doc, update.$set);
-      return opts.new ? { ...doc } : before;
+      return opts.returnDocument === "after" ? { ...doc } : before;
     },
     async updateOne(q, update) {
       const doc = docs.find((d) => matches(d, q));

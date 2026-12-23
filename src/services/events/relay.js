@@ -98,7 +98,7 @@ async function reserver(limite) {
         $set: { claimedBy: IDENTITE, claimedUntil: jusqu },
         $inc: { attempts: 1 },
       },
-      { sort: { occurredAt: 1 }, new: true }
+      { sort: { occurredAt: 1 }, returnDocument: 'after' }
     ).lean();
 
     if (!doc) break;

@@ -258,7 +258,7 @@ module.exports = (conn = mongoose) => {
   balanceSchema.index({ user: 1, currency: 1 }, { unique: true });
   balanceSchema.index({ user: 1, currency: 1, status: 1 });
 
-  balanceSchema.pre("validate", function (next) {
+  balanceSchema.pre("validate", function () {
     this.currency = normCurrency(this.currency);
 
     const amount = normalizeNumber(this.amount?.toString?.() || 0);
@@ -275,8 +275,6 @@ module.exports = (conn = mongoose) => {
     this.amount = toFixedAmount(safeAmount, this.currency);
     this.reservedAmount = toFixedAmount(safeReservedFinal, this.currency);
     this.availableAmount = toFixedAmount(available, this.currency);
-
-    next();
   });
 
   balanceSchema.statics.findWallet = async function (
@@ -335,7 +333,7 @@ module.exports = (conn = mongoose) => {
           },
         },
         {
-          new: true,
+          returnDocument: "after",
           upsert: true,
           setDefaultsOnInsert: true,
           ...queryOpts,
@@ -378,7 +376,7 @@ module.exports = (conn = mongoose) => {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );
@@ -422,7 +420,7 @@ module.exports = (conn = mongoose) => {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );
@@ -465,7 +463,7 @@ module.exports = (conn = mongoose) => {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );
@@ -506,7 +504,7 @@ module.exports = (conn = mongoose) => {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );
@@ -565,7 +563,7 @@ module.exports = (conn = mongoose) => {
         },
       },
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );
@@ -667,7 +665,7 @@ module.exports = (conn = mongoose) => {
       },
       update,
       {
-        new: true,
+        returnDocument: "after",
         ...queryOpts,
       }
     );

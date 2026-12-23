@@ -77,34 +77,34 @@ function touchedFields(update = {}) {
   return fields;
 }
 
-limitPolicyVersionSchema.pre("save", function guardSave(next) {
-  if (this.isNew) return next();
+limitPolicyVersionSchema.pre("save", function guardSave() {
+  if (this.isNew) return;
   const changed = IMMUTABLE_FIELDS.find((field) => this.isModified(field));
-  return next(changed ? immutableError(changed) : undefined);
+  if (changed) throw immutableError(changed);
 });
 
 for (const op of ["updateOne", "updateMany", "findOneAndUpdate"]) {
-  limitPolicyVersionSchema.pre(op, function guardUpdate(next) {
+  limitPolicyVersionSchema.pre(op, function guardUpdate() {
     const fields = touchedFields(this.getUpdate());
     const changed = IMMUTABLE_FIELDS.find((field) => fields.has(field));
-    return next(changed ? immutableError(changed) : undefined);
+    if (changed) throw immutableError(changed);
   });
 }
 
 for (const op of ["replaceOne", "findOneAndReplace", "deleteOne", "deleteMany", "findOneAndDelete"]) {
-  limitPolicyVersionSchema.pre(op, function guardDestructive(next) {
+  limitPolicyVersionSchema.pre(op, function guardDestructive() {
     const err = new Error(`LimitPolicyVersion : « ${op} » interdit — une version ne se remplace ni ne s'efface.`);
     err.code = "LIMIT_POLICY_IMMUTABLE";
     err.status = 409;
-    next(err);
+    throw err;
   });
 }
 
-limitPolicyVersionSchema.pre("deleteOne", { document: true, query: false }, function guardDocDelete(next) {
+limitPolicyVersionSchema.pre("deleteOne", { document: true, query: false }, function guardDocDelete() {
   const err = new Error("LimitPolicyVersion : suppression interdite.");
   err.code = "LIMIT_POLICY_IMMUTABLE";
   err.status = 409;
-  next(err);
+  throw err;
 });
 
 module.exports = (conn) =>

@@ -390,7 +390,7 @@ exports.cancel = async (req, res) => {
     const cancelled = await modelePricingChangeRequest().findOneAndUpdate(
       { _id: id, status: "pending_approval" },
       { $set: { status: "cancelled" } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!cancelled) {
@@ -453,7 +453,7 @@ exports.reject = async (req, res) => {
           rejectionReason,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!rejected) {

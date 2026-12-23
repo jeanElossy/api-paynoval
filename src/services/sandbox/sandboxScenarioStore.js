@@ -65,7 +65,7 @@ async function takeScenario(userId) {
   const taken = await model().findOneAndUpdate(
     { userId: toObjectId(userId), applyTo: SCENARIO_SCOPES.NEXT },
     { $set: { ...DEFAULT_SCENARIO } },
-    { new: false }
+    { returnDocument: "before" }
   );
 
   if (taken) {
@@ -85,7 +85,7 @@ async function saveScenario(userId, input) {
   const doc = await model().findOneAndUpdate(
     { userId: toObjectId(userId) },
     { $set: scenario },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (!doc) {
@@ -113,7 +113,7 @@ async function ensureProfile(userId, { currency, initialBalance }, { session = n
         lastResetAt: null,
       },
     },
-    { new: true, upsert: true, setDefaultsOnInsert: true, session }
+    { returnDocument: "after", upsert: true, setDefaultsOnInsert: true, session }
   );
 }
 
@@ -121,7 +121,7 @@ async function nextSeedGeneration(userId) {
   const doc = await model().findOneAndUpdate(
     { userId: toObjectId(userId) },
     { $inc: { seedGeneration: 1 } },
-    { new: true }
+    { returnDocument: "after" }
   );
   return doc.seedGeneration;
 }
@@ -130,7 +130,7 @@ async function setDataset(userId, { dataset, countryCode, counterpartyId, ownerN
   return model().findOneAndUpdate(
     { userId: toObjectId(userId) },
     { $set: { dataset, countryCode, counterpartyId: toObjectId(counterpartyId), ownerName, counterpartyName } },
-    { new: true }
+    { returnDocument: "after" }
   );
 }
 
@@ -145,7 +145,7 @@ async function markReset(userId, at = new Date()) {
         lastResetAt: at,
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 }
 

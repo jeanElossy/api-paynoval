@@ -277,7 +277,7 @@ async function lockTransaction(tx, workerId) {
       },
     },
     {
-      new: true,
+      returnDocument: "after",
     }
   );
 }

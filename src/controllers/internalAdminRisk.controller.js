@@ -160,7 +160,7 @@ exports.deactivateBlacklistEntry = async (req, res) => {
     return res.status(400).json({ success: false, error: "ID invalide." });
   }
 
-  const entry = await blacklist().findByIdAndUpdate(req.params.id, { $set: { active: false } }, { new: true }).lean();
+  const entry = await blacklist().findByIdAndUpdate(req.params.id, { $set: { active: false } }, { returnDocument: "after" }).lean();
   if (!entry) return res.status(404).json({ success: false, error: "Entrée introuvable." });
   await refreshScreening();
   res.json({ success: true, data: entry });

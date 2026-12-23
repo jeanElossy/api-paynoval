@@ -10,19 +10,17 @@
  * sur `UnknownTransactionCommitResult`, dans une fenêtre de 120 s. On ne
  * réimplémente rien de cela.
  *
- * Le seul ajout est un contournement, et il est nécessaire : **le pilote
- * mongodb 5.x — celui qu'embarque Mongoose 7 — ne propage PAS la valeur
- * retournée par le corps.** Il renvoie le résultat du commit. Ce n'est qu'à
- * partir du pilote 6 que la valeur du corps est propagée.
+ * Le seul ajout est la capture de la valeur du corps dans une fermeture. Elle
+ * était indispensable sur le pilote mongodb 5.x (Mongoose 7), qui rendait le
+ * résultat du commit : `const r = await session.withTransaction(...)` valait
+ * silencieusement `undefined`, et l'appelant répondait « succès » avec un corps
+ * vide.
  *
- * Vérifié, pas supposé : un `withTransaction(async () => 'x')` renvoie
- * `undefined` sur cette version. Un appelant qui fait
- * `const r = await session.withTransaction(...)` obtient donc silencieusement
- * `undefined` — et répond « succès » avec un corps vide.
- *
- * La valeur est donc capturée dans une fermeture. Le contournement reste
- * correct sur le pilote 6 : en cas de rejeu, `result` est réécrit par la
- * dernière exécution, la seule qui ait été validée.
+ * Le pilote 7 (Mongoose 9, depuis le 2026-12-23) propage cette valeur. La
+ * capture reste, volontairement : elle donne le même résultat sur les deux, ce
+ * qui permet de revenir à la version précédente sans toucher au chemin de
+ * l'argent. En cas de rejeu, `result` est réécrit par la dernière exécution, la
+ * seule qui ait été validée.
  */
 async function runWithTransaction(session, fn) {
   if (!session || typeof session.withTransaction !== "function") {

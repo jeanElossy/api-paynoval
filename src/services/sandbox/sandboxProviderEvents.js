@@ -157,7 +157,7 @@ async function claimNextDueEvent({ workerId, lockMs = DEFAULT_LOCK_MS, now = new
       },
       $inc: { attempts: 1 },
     },
-    { new: true, sort: { dueAt: 1 } }
+    { returnDocument: "after", sort: { dueAt: 1 } }
   );
 }
 

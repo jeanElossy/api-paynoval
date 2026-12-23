@@ -841,7 +841,7 @@ async function consumeQuote({
         usedByIdempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
       },
     },
-    { new: true }
+    { returnDocument: "after" }
   );
 
   if (consomme) return quoteDocToPlain(consomme);

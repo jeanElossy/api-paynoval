@@ -190,14 +190,14 @@ function createLimitPolicyService({ getModel, now = () => Date.now(), logger = c
     const previous = await Model().findOneAndUpdate(
       { status: "active" },
       { $set: { status: "superseded", supersededAt: at } },
-      { new: false }
+      { returnDocument: "before" }
     );
 
     // 2. La proposition devient active — seulement si elle est TOUJOURS proposée.
     const activated = await Model().findOneAndUpdate(
       { version: v, status: "proposed" },
       { $set: { status: "active", approvedBy, activatedAt: at } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!activated) {
@@ -243,7 +243,7 @@ function createLimitPolicyService({ getModel, now = () => Date.now(), logger = c
     const updated = await Model().findOneAndUpdate(
       { version: v, status: "proposed" },
       { $set: { status: "rejected", rejectedBy: toActor(user), rejectionReason: motif } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!updated) throw httpError(409, "La proposition a changé entre-temps.", "LIMIT_POLICY_CONFLICT");
 

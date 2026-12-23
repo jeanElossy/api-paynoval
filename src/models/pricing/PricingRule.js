@@ -370,55 +370,49 @@ PricingRuleSchema.index(
   { name: "pricing_rule_match_idx" }
 );
 
-PricingRuleSchema.pre("validate", function (next) {
-  try {
-    if (this.code) this.code = String(this.code).trim().toUpperCase();
+PricingRuleSchema.pre("validate", function () {
+  if (this.code) this.code = String(this.code).trim().toUpperCase();
 
-    if (this.scope) {
-      if (this.scope.provider) this.scope.provider = String(this.scope.provider).trim().toLowerCase();
-      if (this.scope.country) this.scope.country = String(this.scope.country).trim().toUpperCase();
-      if (this.scope.fromCountry) this.scope.fromCountry = String(this.scope.fromCountry).trim().toUpperCase();
-      if (this.scope.toCountry) this.scope.toCountry = String(this.scope.toCountry).trim().toUpperCase();
-      if (this.scope.fromCurrency) this.scope.fromCurrency = String(this.scope.fromCurrency).trim().toUpperCase();
-      if (this.scope.toCurrency) this.scope.toCurrency = String(this.scope.toCurrency).trim().toUpperCase();
-    }
+  if (this.scope) {
+    if (this.scope.provider) this.scope.provider = String(this.scope.provider).trim().toLowerCase();
+    if (this.scope.country) this.scope.country = String(this.scope.country).trim().toUpperCase();
+    if (this.scope.fromCountry) this.scope.fromCountry = String(this.scope.fromCountry).trim().toUpperCase();
+    if (this.scope.toCountry) this.scope.toCountry = String(this.scope.toCountry).trim().toUpperCase();
+    if (this.scope.fromCurrency) this.scope.fromCurrency = String(this.scope.fromCurrency).trim().toUpperCase();
+    if (this.scope.toCurrency) this.scope.toCurrency = String(this.scope.toCurrency).trim().toUpperCase();
+  }
 
-    if (this.service) {
-      this.service = String(this.service).trim().toLowerCase();
-    }
+  if (this.service) {
+    this.service = String(this.service).trim().toLowerCase();
+  }
 
-    if (Array.isArray(this.countries)) {
-      this.countries = this.countries.map((x) => String(x).trim().toUpperCase()).filter(Boolean);
-    }
+  if (Array.isArray(this.countries)) {
+    this.countries = this.countries.map((x) => String(x).trim().toUpperCase()).filter(Boolean);
+  }
 
-    if (Array.isArray(this.operators)) {
-      this.operators = this.operators.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
-    }
+  if (Array.isArray(this.operators)) {
+    this.operators = this.operators.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  }
 
-    if (this.startsAt && this.endsAt && this.endsAt < this.startsAt) {
-      return next(new Error("endsAt must be greater than or equal to startsAt"));
-    }
+  if (this.startsAt && this.endsAt && this.endsAt < this.startsAt) {
+    throw new Error("endsAt must be greater than or equal to startsAt");
+  }
 
-    if (
-      this.amountRange &&
-      this.amountRange.max != null &&
-      this.amountRange.min > this.amountRange.max
-    ) {
-      return next(new Error("amountRange.min cannot be greater than amountRange.max"));
-    }
+  if (
+    this.amountRange &&
+    this.amountRange.max != null &&
+    this.amountRange.min > this.amountRange.max
+  ) {
+    throw new Error("amountRange.min cannot be greater than amountRange.max");
+  }
 
-    if (
-      this.fee &&
-      this.fee.minFee != null &&
-      this.fee.maxFee != null &&
-      this.fee.minFee > this.fee.maxFee
-    ) {
-      return next(new Error("fee.minFee cannot be greater than fee.maxFee"));
-    }
-
-    next();
-  } catch (err) {
-    next(err);
+  if (
+    this.fee &&
+    this.fee.minFee != null &&
+    this.fee.maxFee != null &&
+    this.fee.minFee > this.fee.maxFee
+  ) {
+    throw new Error("fee.minFee cannot be greater than fee.maxFee");
   }
 });
 

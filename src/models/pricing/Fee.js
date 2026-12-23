@@ -118,42 +118,36 @@ feeSchema.index({
   maxAmount: 1,
 });
 
-feeSchema.pre("validate", function (next) {
-  try {
-    if (this.provider) this.provider = String(this.provider).trim().toLowerCase();
-    if (this.country) this.country = String(this.country).trim().toLowerCase();
-    if (this.toCountry) this.toCountry = String(this.toCountry).trim().toLowerCase();
-    if (this.currency) this.currency = String(this.currency).trim().toUpperCase();
-    if (this.toCurrency) this.toCurrency = String(this.toCurrency).trim().toUpperCase();
-    if (this.txType) this.txType = String(this.txType).trim().toUpperCase();
-    if (this.method) this.method = String(this.method).trim().toUpperCase();
-    if (this.type) this.type = String(this.type).trim().toLowerCase();
+feeSchema.pre("validate", function () {
+  if (this.provider) this.provider = String(this.provider).trim().toLowerCase();
+  if (this.country) this.country = String(this.country).trim().toLowerCase();
+  if (this.toCountry) this.toCountry = String(this.toCountry).trim().toLowerCase();
+  if (this.currency) this.currency = String(this.currency).trim().toUpperCase();
+  if (this.toCurrency) this.toCurrency = String(this.toCurrency).trim().toUpperCase();
+  if (this.txType) this.txType = String(this.txType).trim().toUpperCase();
+  if (this.method) this.method = String(this.method).trim().toUpperCase();
+  if (this.type) this.type = String(this.type).trim().toLowerCase();
 
-    if (
-      this.maxAmount !== null &&
-      this.maxAmount !== undefined &&
-      Number(this.minAmount || 0) > Number(this.maxAmount)
-    ) {
-      return next(new Error("minAmount ne peut pas être supérieur à maxAmount"));
-    }
+  if (
+    this.maxAmount !== null &&
+    this.maxAmount !== undefined &&
+    Number(this.minAmount || 0) > Number(this.maxAmount)
+  ) {
+    throw new Error("minAmount ne peut pas être supérieur à maxAmount");
+  }
 
-    if (
-      this.minFee !== null &&
-      this.maxFee !== null &&
-      this.minFee !== undefined &&
-      this.maxFee !== undefined &&
-      Number(this.minFee) > Number(this.maxFee)
-    ) {
-      return next(new Error("minFee ne peut pas être supérieur à maxFee"));
-    }
-
-    next();
-  } catch (e) {
-    next(e);
+  if (
+    this.minFee !== null &&
+    this.maxFee !== null &&
+    this.minFee !== undefined &&
+    this.maxFee !== undefined &&
+    Number(this.minFee) > Number(this.maxFee)
+  ) {
+    throw new Error("minFee ne peut pas être supérieur à maxFee");
   }
 });
 
-feeSchema.pre("save", function (next) {
+feeSchema.pre("save", function () {
   if (!this.slug) {
     const parts = [
       this.txType || "alltx",
@@ -170,8 +164,6 @@ feeSchema.pre("save", function (next) {
 
     this.slug = parts.join("-").replace(/\s+/g, "-").toLowerCase();
   }
-
-  next();
 });
 
 module.exports = function buildFeeModel(conn) {

@@ -32,6 +32,8 @@ const mongoose = require("mongoose");
 const H = require("./lib/harness");
 
 const DEVISE = "XOF";
+/** Obligatoire sur tout objet financier (`src/utils/accountMode.js`) : sans lui, le moteur refuse. */
+const MODE = "live";
 const MONTANT = 5000;
 
 const transactions = [];
@@ -93,6 +95,7 @@ for (const N of [2, 10, 100]) {
         entryType: "RESERVE",
         context: "test-concurrence",
         dedupScope: "reserveSenderFunds",
+        mode: MODE,
         legs: legsDe(user),
         metadata: { stage: "test" },
         session: null,
@@ -145,6 +148,7 @@ test("le rejeu concurrent ne fabrique pas de faux « grand livre INCOMPLET »", 
       entryType: "RESERVE",
       context: "test-fenetre",
       dedupScope: "reserveSenderFunds",
+      mode: MODE,
       legs: legsDe(user),
       session: null,
     })
@@ -190,7 +194,7 @@ test("N réservations simultanées SOUS transaction Mongo — le chemin réel", 
   const N = 50;
   const COUVERTES = 20;
 
-  await e.Wallet.credit(user, DEVISE, COUVERTES * MONTANT);
+  await e.Wallet.credit(user, DEVISE, COUVERTES * MONTANT, { mode: MODE });
 
   const ids = Array.from({ length: N }, () => new mongoose.Types.ObjectId());
   transactions.push(...ids);
@@ -201,7 +205,7 @@ test("N réservations simultanées SOUS transaction Mongo — le chemin réel", 
     try {
       return await runtime.runInTransaction(session, async (sess) => {
         return ledgerService.reserveSenderFunds({
-          transaction: { _id: ids[i], reference: `TXC-${ids[i]}` },
+          transaction: { _id: ids[i], reference: `TXC-${ids[i]}`, mode: MODE },
           senderId: user,
           amount: MONTANT,
           currency: DEVISE,

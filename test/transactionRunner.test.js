@@ -2,7 +2,7 @@
 
 /**
  * Ce test protège un piège coûteux et silencieux : sur le pilote mongodb 5.x
- * (celui de Mongoose 7), `session.withTransaction()` **ne propage pas** la
+ * (celui de Mongoose 7, remplacé le 2026-12-23), `session.withTransaction()` **ne propage pas** la
  * valeur retournée par le corps — il renvoie le résultat du commit.
  *
  * Un appelant qui écrit `const r = await session.withTransaction(...)` obtient

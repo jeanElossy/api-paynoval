@@ -97,7 +97,7 @@ exports.importTransaction = asyncHandler(async (req, res) => {
       },
       $set: { updatedAt: now },
     },
-    { upsert: true, new: true }
+    { upsert: true, returnDocument: "after" }
   );
 
   return res.status(201).json({ success: true, data: doc });

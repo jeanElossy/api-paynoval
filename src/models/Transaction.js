@@ -1013,12 +1013,11 @@ transactionSchema.set("toJSON", {
 
 // One place, so no creation path can forget it: seven code paths create a
 // transaction. Outside a request (a cron), it stays null.
-transactionSchema.pre("validate", function attachRequestId(next) {
+transactionSchema.pre("validate", function attachRequestId() {
   if (this.isNew && !this.requestId) this.requestId = currentRequestId();
-  next();
 });
 
-transactionSchema.pre("validate", function (next) {
+transactionSchema.pre("validate", function () {
   // Réservé à la simulation : une transaction réelle compte toujours.
   if (this.mode !== "sandbox") this.excludedFromUsage = undefined;
 
@@ -1127,8 +1126,6 @@ transactionSchema.pre("validate", function (next) {
   this.money = isPlainObject(this.money) ? this.money : null;
   this.failure = normalizeMixedObject(this.failure);
   this.settlement = normalizeMixedObject(this.settlement);
-
-  next();
 });
 
 transactionSchema.virtual("isPending").get(function () {

@@ -268,7 +268,7 @@ exports.start = async (req, res) => {
     doc = await modele().findOneAndUpdate(
       { userId: String(userId), phoneE164 },
       { $setOnInsert: { userId: String(userId), phoneE164, status: "pending" } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
     );
   } catch (err) {
     logger.error("[deposit-otp] registre inaccessible (start)", {
