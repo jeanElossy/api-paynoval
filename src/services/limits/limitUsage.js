@@ -145,25 +145,32 @@ const cagnotteRow = (s) => ({
 /**
  * Les opérations du compte sur 30 jours. UNE requête indexée sur
  * `{ userId, createdAt }` ; les participations de cagnotte (qui débitent le
- * solde sans être des `transactions`) en plus.
+ * solde sans être des `transactions`) en plus. `session` : la transaction Mongo
+ * qui réserve l'argent, pour relire le cumul au moment où il compte.
  */
-async function loadUsageRows({ userId, now = Date.now(), Transaction, CagnotteSettlement = null }) {
+async function loadUsageRows({ userId, now = Date.now(), Transaction, CagnotteSettlement = null, session = null }) {
   const since = new Date(now - WINDOWS.rolling30d);
+  const read = (query, fields) => {
+    const selected = query.select(fields);
+    return (session ? selected.session(session) : selected).lean();
+  };
   // L'historique de départ d'un compte de démonstration n'a engagé aucun argent.
-  const rows = await Transaction.find({ userId, createdAt: { $gte: since }, excludedFromUsage: { $ne: true } })
-    .select(USAGE_FIELDS)
-    .lean();
+  const rows = await read(
+    Transaction.find({ userId, createdAt: { $gte: since }, excludedFromUsage: { $ne: true } }),
+    USAGE_FIELDS
+  );
 
   if (!CagnotteSettlement) return rows;
 
-  const participations = await CagnotteSettlement.find({
-    userId: String(userId),
-    status: "confirmed",
-    schemaVersion: { $gte: 2 },
-    createdAt: { $gte: since },
-  })
-    .select("status source createdAt")
-    .lean();
+  const participations = await read(
+    CagnotteSettlement.find({
+      userId: String(userId),
+      status: "confirmed",
+      schemaVersion: { $gte: 2 },
+      createdAt: { $gte: since },
+    }),
+    "status source createdAt"
+  );
 
   return rows.concat(participations.map(cagnotteRow));
 }
@@ -174,6 +181,7 @@ module.exports = {
   railOfTransaction,
   operationsOfTransaction,
   sourceAmountOf,
+  sourceCurrencyOf,
   computeUsage,
   loadUsageRows,
 };

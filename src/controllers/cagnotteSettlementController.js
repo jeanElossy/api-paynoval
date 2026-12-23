@@ -71,6 +71,7 @@ const {
 } = require("../services/ledger/cagnotteLegs");
 const { computeCagnottePricing, TX_TYPES } = require("../services/cagnotte/participationPricing");
 const { assertSupportedCagnotteCurrency } = require("../services/cagnotte/currencies");
+const { getLimitService } = require("../services/limits/limitService");
 const {
   openPosition,
   getPosition,
@@ -635,6 +636,16 @@ const settleCagnotteParticipation = asyncHandler(async (req, res) => {
         currency: S,
         amount: gross,
         mode,
+        session,
+      });
+
+      // Plusieurs devis ont pu être pris en même temps, tous sous le plafond : il se revérifie ici.
+      await getLimitService().assertWithinLimits({
+        userId,
+        operation: "TRANSFER",
+        rail: "paynoval",
+        currency: S,
+        amount: gross,
         session,
       });
 

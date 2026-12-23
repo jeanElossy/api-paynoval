@@ -11,6 +11,8 @@ const { getTxMetrics } = require("../../txMetrics");
 const runtime = require("../shared/runtime");
 const { reservePromotion } = require("../../promotions/promotionRedemption");
 const { openStepUpReview } = require("../../risk/stepUpReview");
+const { getLimitService } = require("../../limits/limitService");
+const { operationsOfTransaction, railOfTransaction } = require("../../limits/limitUsage");
 const { publishDomainEvent } = require("../../events/publisher");
 
 const { notifyTransactionEvent } = require("../transactionNotificationService");
@@ -893,6 +895,18 @@ async function initiateInternal(req, res, next) {
      */
     const tx = await runtime.runInTransaction(session, async (sess) => {
       const sessOpts = runtime.maybeSessionOpts(sess);
+      const txSession = sessOpts.session || null;
+      const assertWithinLimits = (transactionId = null) =>
+        getLimitService().assertWithinLimits({
+          userId: senderUser._id,
+          operation: operationsOfTransaction(txDoc)[0],
+          rail: railOfTransaction(txDoc),
+          currency: currencySourceISO,
+          amount: amountSourceStd,
+          transactionId,
+          session: txSession,
+        });
+      if (!txSession) await assertWithinLimits();
 
       const [tx] = await Transaction.create([txDoc], sessOpts);
 
@@ -903,6 +917,9 @@ async function initiateInternal(req, res, next) {
         currency: currencySourceISO,
         session: sess,
       });
+
+      // Plafonds revérifiés ICI, où deux envois simultanés se suivent (2026-12-23).
+      if (txSession) await assertWithinLimits(tx._id);
 
       tx.fundsReserved = true;
       tx.fundsReservedAt = new Date();

@@ -16,27 +16,40 @@
  * est exactement ce que le serveur appliquera. Chez Wise, l'écran « Limits »
  * et le refus disent le même chiffre — c'est la condition pour qu'un client
  * comprenne un refus.
+ *
+ * `assertWithinLimits` (2026-12-23) refait le même contrôle au moment où
+ * l'argent est réservé : des envois simultanés passent tous `checkLimit`, aucun
+ * ne doit dépasser ici.
  */
 
+const createError = require("http-errors");
+
 const { RAILS_BY_OPERATION, OPERATIONS, catalogOperation, catalogRail } = require("./limitCatalog");
-const { LIMIT_CODES, LimitError, describeUsage, evaluateLimit, resolveLimit } = require("./limitPolicy");
+const { LIMIT_CODES, LimitError, describeLimitRefusal, describeUsage, evaluateLimit, resolveLimit } = require("./limitPolicy");
 const { computeUsage, loadUsageRows } = require("./limitUsage");
+const { applyNewPhone, describeNewPhone, readNewPhone, withNewPhone } = require("./newPhoneLimit");
 const { getLimitPolicyService } = require("./limitPolicyService");
 const { readAccountLimits, applyAccountLimits } = require("./accountLimits");
 
 /**
- * The account override, read in the Users database (written by the backend).
- * Native read with a projection: only `limits` and `currency` leave the
- * database. Unreadable ⇒ throws: the caller refuses (fail closed, B.2).
+ * Ce que le COMPTE change aux plafonds, lu dans la base Users (écrite par le
+ * backend) : ses plafonds propres, et la période d'un nouveau téléphone. Lecture native, projection minimale. Introuvable ou illisible ⇒
+ * lève : l'appelant refuse (règle B.2).
  */
 async function defaultLoadAccount(userId) {
   const { getUsersConn } = require("../../config/db");
   const mongoose = require("mongoose");
-  if (!mongoose.isValidObjectId(String(userId))) return null;
+  const unreadable = () => Object.assign(new Error("Compte illisible pour ses plafonds."), { code: "LIMIT_ACCOUNT_UNREADABLE" });
+  if (!mongoose.isValidObjectId(String(userId))) throw unreadable();
   const doc = await getUsersConn()
     .collection("users")
-    .findOne({ _id: new mongoose.Types.ObjectId(String(userId)) }, { projection: { limits: 1, currency: 1 } });
-  return doc ? readAccountLimits(doc.limits, doc.currency) : null;
+    .findOne({ _id: new mongoose.Types.ObjectId(String(userId)) }, { projection: { limits: 1, currency: 1, newPhoneSince: 1, newPhoneUntil: 1 } });
+  if (!doc) throw unreadable();
+  return {
+    limits: readAccountLimits(doc.limits, doc.currency),
+    newPhoneSince: doc.newPhoneSince ?? null,
+    newPhoneUntil: doc.newPhoneUntil ?? null,
+  };
 }
 
 function defaultModels() {
@@ -64,19 +77,24 @@ function createLimitService({ policyService = null, models = null, now = () => D
     return null;
   }
 
-  async function checkLimit({ userId, operation, rail, currency, amount }) {
+  async function checkLimit({ userId, operation, rail, currency, amount, transactionId = null, session = null }) {
     const active = await policy().getActivePolicy();
     const op = resolveOperation(operation, rail);
     const policyLimit = resolveLimit(active.limits, { operation: op, rail, currency });
-    const limit = applyAccountLimits(policyLimit, await loadAccount(userId));
+    const account = await loadAccount(userId);
+    const limit = applyAccountLimits(policyLimit, account?.limits ?? null);
 
     const { Transaction, CagnotteSettlement } = resolveModels();
     const at = now();
-    const rows = await loadUsageRows({ userId, now: at, Transaction, CagnotteSettlement });
+    const loaded = await loadUsageRows({ userId, now: at, Transaction, CagnotteSettlement, session });
+    const rows = transactionId ? loaded.filter((row) => String(row._id) !== String(transactionId)) : loaded;
     const usage = computeUsage(rows, { operation: limit.operation, rail: limit.rail, currency: limit.currency, now: at });
 
+    const period = readNewPhone(account, at);
+    const newPhone = period && describeNewPhone(period, { limits: active.limits, currency: limit.currency, rows });
+
     return {
-      ...evaluateLimit(limit, usage, amount),
+      ...applyNewPhone(evaluateLimit(limit, usage, amount), newPhone, amount),
       policyVersion: active.version,
       policySource: active.source,
       limitSources: limit.sources,
@@ -99,22 +117,53 @@ function createLimitService({ policyService = null, models = null, now = () => D
     const at = now();
     const rows = await loadUsageRows({ userId, now: at, Transaction, CagnotteSettlement });
     const account = await loadAccount(userId);
+    const period = readNewPhone(account, at);
+    const newPhone = period && describeNewPhone(period, { limits: active.limits, currency: iso, rows });
 
     const limits = [];
     for (const operation of OPERATIONS) {
       for (const rail of RAILS_BY_OPERATION[operation]) {
         if (!active.limits?.[operation]?.[rail]?.[iso]) continue;
-        const limit = applyAccountLimits(resolveLimit(active.limits, { operation, rail, currency: iso }), account);
+        const limit = applyAccountLimits(resolveLimit(active.limits, { operation, rail, currency: iso }), account?.limits ?? null);
         const usage = computeUsage(rows, { operation, rail, currency: iso, now: at });
         // The screen says WHERE each ceiling comes from ("set for your account").
-        limits.push({ ...describeUsage(limit, usage), sources: limit.sources });
+        limits.push({ ...withNewPhone(describeUsage(limit, usage), newPhone), sources: limit.sources });
       }
     }
 
-    return { currency: iso, policyVersion: active.version, policySource: active.source, limits };
+    return { currency: iso, policyVersion: active.version, policySource: active.source, limits, newPhone };
   }
 
-  return { checkLimit, describeLimits, resolveOperation };
+  /**
+   * Dernière barrière, à appeler DANS la transaction Mongo, APRÈS la réservation
+   * des fonds. Des envois simultanés passent tous `checkLimit` : rien n'est
+   * encore écrit. Ici, ils ont écrit le même portefeuille ; MongoDB rejoue le
+   * perdant, qui voit alors le gagnant. `transactionId` : l'opération en cours,
+   * déjà écrite, à ne pas compter deux fois. Une erreur de lecture remonte telle
+   * quelle : c'est elle qui déclenche le rejeu.
+   *
+   * Sans transaction Mongo réelle (deux clients, `MONGO_SHARE_CLIENT=off`), un
+   * refus après la réservation laisserait l'argent bloqué : les appelants
+   * contrôlent alors AVANT toute écriture.
+   */
+  async function assertWithinLimits({ userId, operation, rail, currency, amount, transactionId = null, session = null }) {
+    let verdict;
+    try {
+      verdict = await checkLimit({ userId, operation, rail, currency, amount, transactionId, session });
+    } catch (error) {
+      if (!(error instanceof LimitError)) throw error;
+      throw createError(403, "Opération non autorisée : aucun plafond n'est défini pour cette opération.", { code: error.code });
+    }
+    if (verdict.allowed) return;
+    const currencyCode = verdict.view.currency;
+    throw createError(403, describeLimitRefusal(verdict, currencyCode), {
+      code: verdict.code,
+      // Mêmes champs que le refus d'`aml.js` : l'app écrit la même phrase.
+      details: { currencyCode, limit: verdict.limit, remaining: verdict.remaining, releasesAt: verdict.releasesAt },
+    });
+  }
+
+  return { checkLimit, describeLimits, resolveOperation, assertWithinLimits };
 }
 
 let shared = null;
