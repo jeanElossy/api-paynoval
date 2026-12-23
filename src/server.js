@@ -318,6 +318,7 @@ setTxMetrics(
  * présente et toujours inoffensive, sans qu'aucun d'eux ait à changer.
  */
 const { requestIdMiddleware } = require("./utils/requestId");
+const { releaseId } = require("./utils/releaseId");
 const { requestContextMiddleware } = require("./utils/requestContext");
 
 app.use(requestIdMiddleware);
@@ -518,6 +519,7 @@ app.get("/health", (_req, res) =>
 app.get("/healthz", (_req, res) =>
   res.json({
     status: "UP",
+    version: releaseId(),
     timestamp: new Date().toISOString(),
   })
 );
