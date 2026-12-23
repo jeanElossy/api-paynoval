@@ -39,6 +39,38 @@ function sources() {
   }));
 }
 
+/**
+ * Mises à jour par étapes (second argument = tableau littéral) qui ne se
+ * déclarent pas. Ajouté le 2026-12-23 : une de ces formes avait échappé au
+ * passage à Mongoose 9 dans le backend et ne se voyait qu'en ligne.
+ */
+function undeclaredPipelines(code) {
+  const found = [];
+  const call = /\.(updateOne|updateMany|findOneAndUpdate|findByIdAndUpdate)\s*\(/g;
+  for (let m = call.exec(code); m; m = call.exec(code)) {
+    let depth = 1;
+    let quote = null;
+    let i = call.lastIndex;
+    const starts = [i];
+    for (; i < code.length && depth > 0; i += 1) {
+      const c = code[i];
+      if (quote) {
+        if (c === "\\") i += 1;
+        else if (c === quote) quote = null;
+      } else if (c === "/" && code[i + 1] === "/") {
+        i = code.indexOf("\n", i);
+        if (i < 0) break;
+      } else if (c === '"' || c === "'" || c === "`") quote = c;
+      else if ("([{".includes(c)) depth += 1;
+      else if (")]}".includes(c)) depth -= 1;
+      else if (c === "," && depth === 1) starts.push(i + 1);
+    }
+    const isPipeline = starts.length > 1 && code.slice(starts[1]).trimStart().startsWith("[");
+    if (isPipeline && !/updatePipeline\s*:\s*true/.test(code.slice(starts[1], i))) found.push(m[1]);
+  }
+  return found;
+}
+
 const FORBIDDEN = [
   ["garde qui attend `next`", /\.pre\([^;{]*?function\s*\w*\s*\(\s*next\b/, 'schema.pre("save", function guard(next) {'],
   ["garde nommée qui attend `next`", /function\s+(refuse|guard)\w*\s*\(\s*next\b/, "const refuse = function refuse(next) {"],
@@ -60,3 +92,9 @@ for (const [label, pattern, fault] of FORBIDDEN) {
     assert.deepEqual(all.filter((s) => pattern.test(s.code)).map((s) => s.file), []);
   });
 }
+
+test("aucune mise à jour par étapes ne part sans se déclarer", () => {
+  assert.deepEqual(undeclaredPipelines('Model.updateMany({ a: { $lte: now } }, [{ $set: { b: "x, (y" } }])'), ["updateMany"]);
+  assert.deepEqual(undeclaredPipelines("Model.updateMany({ a: 1 }, [{ $set: { b: 2 } }], { updatePipeline: true })"), []);
+  assert.deepEqual(all.flatMap((s) => undeclaredPipelines(s.code).map((name) => `${s.file} : ${name}`)), []);
+});
