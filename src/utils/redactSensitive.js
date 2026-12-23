@@ -60,8 +60,13 @@ function normalizeKey(key) {
   return String(key).toLowerCase().replace(/[-_\s]/g, "");
 }
 
+/**
+ * Tout nom qui FINIT par « token » est masqué (2026-12-23) : la liste nommait
+ * quatre jetons, et `twoFaToken` — la preuve du mot de passe — passait en clair.
+ */
 function isSensitiveKey(key) {
-  return SENSITIVE_KEYS.has(normalizeKey(key));
+  const name = normalizeKey(key);
+  return SENSITIVE_KEYS.has(name) || name.endsWith("token");
 }
 
 /**
