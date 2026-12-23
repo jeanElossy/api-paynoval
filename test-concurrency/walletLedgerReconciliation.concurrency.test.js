@@ -50,6 +50,8 @@ const mongoose = require("mongoose");
 const H = require("./lib/harness");
 
 const DEVISE = "XOF";
+/** Obligatoire sur tout objet financier (`src/utils/accountMode.js`) : sans lui, le moteur refuse. */
+const MODE = "live";
 
 const transactions = [];
 const utilisateurs = [];
@@ -75,7 +77,7 @@ after(async () => {
 function nouvelleTransaction() {
   const _id = new mongoose.Types.ObjectId();
   transactions.push(_id);
-  return { _id, reference: `WLR-${_id}`, flow: "PAYNOVAL_INTERNAL_TRANSFER" };
+  return { _id, reference: `WLR-${_id}`, flow: "PAYNOVAL_INTERNAL_TRANSFER", mode: MODE };
 }
 
 function nouvelUtilisateur() {

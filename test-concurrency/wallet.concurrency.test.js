@@ -41,6 +41,8 @@ const H = require("./lib/harness");
 
 /** XOF : zéro décimale. Aucune erreur de virgule flottante ne peut se cacher. */
 const DEVISE = "XOF";
+/** Obligatoire sur tout objet financier (`src/utils/accountMode.js`) : sans lui, le moteur refuse. */
+const MODE = "live";
 const MONTANT = 1000;
 
 const RAFALES = [2, 10, 100, 1000];
@@ -72,9 +74,9 @@ for (const N of RAFALES) {
 
     // Le portefeuille est créé AVANT la rafale : ce test-ci porte sur le
     // compare-and-swap, pas sur la course à la création (voir plus bas).
-    await e.Wallet.credit(user, DEVISE, K * MONTANT);
+    await e.Wallet.credit(user, DEVISE, K * MONTANT, { mode: MODE });
 
-    const r = await H.rafale(N, () => e.Wallet.reserve(user, DEVISE, MONTANT));
+    const r = await H.rafale(N, () => e.Wallet.reserve(user, DEVISE, MONTANT, { mode: MODE }));
 
     console.log(H.resumer(r, `même portefeuille · N=${N} · couvre ${K}`));
 
@@ -127,7 +129,7 @@ test("un seul document de portefeuille survit à N créations simultanées", asy
    * simple création. C'est le régime réel, et ce test mesure combien de
    * demandes légitimes en pâtissent au lieu de le supposer.
    */
-  const r = await H.rafale(200, () => e.Wallet.ensureWallet(user, DEVISE));
+  const r = await H.rafale(200, () => e.Wallet.ensureWallet(user, DEVISE, { mode: MODE }));
 
   console.log(H.resumer(r, "création simultanée du même portefeuille · N=200"));
 
@@ -164,7 +166,7 @@ test("MÊME utilisateur, devises différentes — aucune contamination croisée"
   const PAR_DEVISE = 40;
 
   for (const cur of DEVISES) {
-    await e.Wallet.credit(user, cur, COUVERTES * MONTANT);
+    await e.Wallet.credit(user, cur, COUVERTES * MONTANT, { mode: MODE });
   }
 
   // Les trois devises partent MÉLANGÉES dans la même rafale : sérialiser par
@@ -174,7 +176,7 @@ test("MÊME utilisateur, devises différentes — aucune contamination croisée"
   ).sort(() => Math.random() - 0.5);
 
   const r = await H.rafale(taches.length, (i) =>
-    e.Wallet.reserve(user, taches[i], MONTANT)
+    e.Wallet.reserve(user, taches[i], MONTANT, { mode: MODE })
   );
 
   console.log(

@@ -39,6 +39,8 @@ const H = require("./lib/harness");
 
 /** XOF : zéro décimale — aucune erreur de virgule flottante ne peut se cacher. */
 const DEVISE = "XOF";
+/** Obligatoire sur tout objet financier (`src/utils/accountMode.js`) : sans lui, le moteur refuse. */
+const MODE = "live";
 const MONTANT = 1000;
 const RAFALES = [2, 10, 100, 500];
 
@@ -77,7 +79,7 @@ async function nouveauCoffre({ solde = 0 } = {}) {
   const cagnotteId = new mongoose.Types.ObjectId().toString();
   vaults.push(vaultId);
 
-  await VP().openPosition({ Model: Position, vaultId, cagnotteId, currency: DEVISE });
+  await VP().openPosition({ Model: Position, vaultId, cagnotteId, currency: DEVISE, mode: MODE });
   if (solde > 0) await VP().creditPosition({ Model: Position, vaultId, currency: DEVISE, amount: solde });
 
   return vaultId;
