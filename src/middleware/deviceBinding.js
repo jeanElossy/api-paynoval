@@ -2,6 +2,8 @@
 
 const mongoose = require("mongoose");
 
+const { issuedBefore } = require("../utils/tokenIssue");
+
 /**
  * ============================================================================
  * LIAISON À L'APPAREIL — LA RÉVOCATION DE SESSION S'ARRÊTAIT À LA PORTE
@@ -66,7 +68,7 @@ function resolveDeviceId({ payload = null, headers = {} } = {}) {
  *
  * @returns {{ok: boolean, status: number, code: string, message: string}}
  */
-function evaluateDeviceBinding({ device = null, payloadIat = null } = {}) {
+function evaluateDeviceBinding({ device = null, payload = null } = {}) {
   if (!device) {
     return {
       ok: false,
@@ -88,18 +90,9 @@ function evaluateDeviceBinding({ device = null, payloadIat = null } = {}) {
   /**
    * `sessionInvalidBefore` est la date de révocation. Un jeton émis AVANT elle
    * a été invalidé — c'est ce qui rend effective une déconnexion à distance.
-   *
-   * `iat` est en SECONDES (norme JWT), la date en millisecondes.
+   * Comparaison à la milliseconde : `utils/tokenIssue.js`.
    */
-  const invalidBefore = device.sessionInvalidBefore
-    ? new Date(device.sessionInvalidBefore).getTime()
-    : null;
-
-  if (
-    invalidBefore &&
-    typeof payloadIat === "number" &&
-    payloadIat * 1000 < invalidBefore
-  ) {
+  if (issuedBefore(payload, device.sessionInvalidBefore)) {
     return {
       ok: false,
       status: 401,

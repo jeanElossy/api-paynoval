@@ -2,6 +2,8 @@
 
 const mongoose = require("mongoose");
 
+const { issuedBefore } = require("../utils/tokenIssue");
+
 const STAFF_ROLES = new Set([
   "support",
   "admin",
@@ -15,19 +17,13 @@ const STAFF_ROLES = new Set([
 
 const isStaffRole = (role) => STAFF_ROLES.has(String(role || "").trim().toLowerCase());
 
-/** True when the token predates a force-logout. `iat` is in whole seconds. */
-function issuedBeforeCut(decoded, user) {
-  if (!user?.tokensInvalidBefore || typeof decoded?.iat !== "number") return false;
-  return (decoded.iat + 1) * 1000 <= new Date(user.tokensInvalidBefore).getTime();
-}
-
 /**
  * Returns the refusal for a revoked token, or null. Staff tokens must point to
  * a live session of `staffsessions` (owned by the backend, same users
  * database). Fails closed when the session cannot be read.
  */
 async function readSessionRefusal({ user, decoded, database, now = Date.now() }) {
-  if (issuedBeforeCut(decoded, user)) {
+  if (issuedBefore(decoded, user?.tokensInvalidBefore)) {
     return { status: 401, message: "Session révoquée" };
   }
   if (!isStaffRole(user?.role)) return null;
@@ -52,4 +48,4 @@ async function readSessionRefusal({ user, decoded, database, now = Date.now() })
   return null;
 }
 
-module.exports = { isStaffRole, issuedBeforeCut, readSessionRefusal };
+module.exports = { isStaffRole, readSessionRefusal };

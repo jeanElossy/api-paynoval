@@ -682,7 +682,7 @@ exports.protect = asyncHandler(async (req, _res, next) => {
 
     const verdict = evaluateDeviceBinding({
       device,
-      payloadIat: decoded?.iat,
+      payload: decoded,
     });
 
     if (!verdict.ok) {

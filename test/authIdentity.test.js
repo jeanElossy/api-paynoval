@@ -54,7 +54,7 @@ test("aucun appareil désigné : pas de contrôle à faire", () => {
 test("un appareil inconnu est REFUSÉ", () => {
   // Fail-closed : un jeton lié à un appareil qu'on ne retrouve pas est un
   // jeton qu'on ne peut pas valider.
-  const v = evaluateDeviceBinding({ device: null, payloadIat: 1000 });
+  const v = evaluateDeviceBinding({ device: null, payload: { iat: 1000 } });
 
   assert.equal(v.ok, false);
   assert.equal(v.status, 401);
@@ -62,7 +62,7 @@ test("un appareil inconnu est REFUSÉ", () => {
 });
 
 test("un appareil bloqué est REFUSÉ", () => {
-  const v = evaluateDeviceBinding({ device: { status: "blocked" }, payloadIat: 1000 });
+  const v = evaluateDeviceBinding({ device: { status: "blocked" }, payload: { iat: 1000 } });
 
   assert.equal(v.ok, false);
   assert.equal(v.status, 403);
@@ -84,7 +84,7 @@ test("un jeton émis AVANT la révocation est refusé", () => {
 
   const avant = evaluateDeviceBinding({
     device: { status: "active", sessionInvalidBefore: revocation },
-    payloadIat: Math.floor(revocation.getTime() / 1000) - 60,
+    payload: { iat: Math.floor(revocation.getTime() / 1000) - 60 },
   });
 
   assert.equal(avant.ok, false);
@@ -97,7 +97,7 @@ test("un jeton émis APRÈS la révocation passe", () => {
 
   const apres = evaluateDeviceBinding({
     device: { status: "active", sessionInvalidBefore: revocation },
-    payloadIat: Math.floor(revocation.getTime() / 1000) + 60,
+    payload: { iat: Math.floor(revocation.getTime() / 1000) + 60 },
   });
 
   assert.equal(apres.ok, true);
@@ -106,7 +106,7 @@ test("un jeton émis APRÈS la révocation passe", () => {
 test("sans date de révocation, l'appareil actif passe", () => {
   const v = evaluateDeviceBinding({
     device: { status: "active", sessionInvalidBefore: null },
-    payloadIat: 1000,
+    payload: { iat: 1000 },
   });
 
   assert.equal(v.ok, true);
