@@ -3,6 +3,22 @@
 
 const mongoose = require("mongoose");
 
+/** Un type écrit par le code mais absent d'ici fait perdre l'entrée d'audit. */
+const AML_LOG_TYPES = Object.freeze([
+  "initiate",
+  "confirm",
+  "cancel",
+  "auto_cancel",
+  // Décisions de l'équipe (2026-12-24).
+  "review_approved",
+  "review_rejected",
+  "admin_reject",
+  // Écrit depuis longtemps, jamais accepté : chaque annulation par l'équipe
+  // perdait sa trace d'audit.
+  "admin_cancel_refund",
+  "admin_refund",
+]);
+
 const AMLLogSchema = new mongoose.Schema(
   {
     /**
@@ -28,7 +44,7 @@ const AMLLogSchema = new mongoose.Schema(
      * Une auto-annulation LIBÈRE DES FONDS RÉSERVÉS. C'est un mouvement
      * d'argent sans trace d'audit — invariant 4.
      */
-    type:          { type: String, enum: ["initiate", "confirm", "cancel", "auto_cancel"], required: true },
+    type:          { type: String, enum: AML_LOG_TYPES, required: true },
     provider:      { type: String, required: true },
     amount:        { type: Number, required: true },
     currency:      { type: String, default: null }, // ISO recommandé (XOF, EUR, USD...)

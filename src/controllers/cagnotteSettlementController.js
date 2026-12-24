@@ -551,8 +551,13 @@ const settleCagnotteParticipation = asyncHandler(async (req, res) => {
 
   const existing = await Settlement.findOne({ reference: ref }).lean();
   if (existing) {
-    if (existing.userId !== userId) {
-      return sendError(res, httpError(409, "REFERENCE_CONFLICT", "Référence déjà utilisée par un autre participant."), "règlement");
+    // Un rejeu rend SON résultat, jamais celui d'une autre participation.
+    if (
+      existing.userId !== userId ||
+      (existing.cagnotteId && String(existing.cagnotteId) !== cagnotteId) ||
+      (existing.quoteId && String(existing.quoteId) !== quoteId)
+    ) {
+      return sendError(res, httpError(409, "REFERENCE_CONFLICT", "Référence déjà utilisée par une autre participation."), "règlement");
     }
     return res.status(200).json({ success: true, alreadyProcessed: true, data: settlementToJSON(existing) });
   }
@@ -792,6 +797,9 @@ const refundCagnotteParticipation = asyncHandler(async (req, res) => {
 
   const existing = await Refund.findOne({ reference: ref }).lean();
   if (existing) {
+    if (existing.participationReference !== participationReference) {
+      return sendError(res, httpError(409, "REFERENCE_CONFLICT", "Référence déjà utilisée par un autre remboursement."), "remboursement");
+    }
     return res.status(200).json({ success: true, alreadyProcessed: true, data: existing });
   }
 

@@ -14,36 +14,21 @@ const {
   processAdminCancelRefund,
 } = require("../services/cancellation.service");
 
+/**
+ * L'auteur authentifié passe AVANT celui du corps (2026-12-24) : l'inverse
+ * laissait signer une annulation du nom d'un collègue. Le corps ne sert qu'à
+ * l'appel interne du backend, qui a lui-même vérifié la personne.
+ */
 function getActorFromRequest(req) {
-  const bodyActor = req.body?.requestedBy || {};
+  const signedIn = req.user || req.admin || null;
+  const actor = signedIn || req.body?.requestedBy || {};
+  const role = actor.role || "support";
 
   return {
-    id:
-      bodyActor.id ||
-      req.user?.id ||
-      req.user?._id ||
-      req.admin?.id ||
-      req.admin?._id ||
-      null,
-
-    email:
-      bodyActor.email ||
-      req.user?.email ||
-      req.admin?.email ||
-      null,
-
-    role:
-      bodyActor.role ||
-      req.user?.role ||
-      req.admin?.role ||
-      "support",
-
-    source:
-      bodyActor.source ||
-      bodyActor.role ||
-      req.user?.role ||
-      req.admin?.role ||
-      "support",
+    id: actor.id || actor._id || null,
+    email: actor.email || null,
+    role,
+    source: (!signedIn && actor.source) || role,
   };
 }
 
@@ -108,17 +93,17 @@ async function adminCancelRefundController(req, res, next) {
 
     session.endSession();
 
-    const manualReviewRequired = !!result?.manualReviewRequired;
-    const alreadyProcessed = !!result?.alreadyProcessed;
+    const { afterCommit, ...data } = result;
+    if (afterCommit) await afterCommit();
 
-    return res.status(manualReviewRequired ? 202 : 200).json({
-      success: !manualReviewRequired,
-      message: manualReviewRequired
-        ? "Transaction déjà exécutée. Une revue manuelle est requise."
-        : alreadyProcessed
-          ? "Cette transaction a déjà été annulée/remboursée."
+    return res.status(200).json({
+      success: true,
+      message: data.alreadyProcessed
+        ? "Cette transaction a déjà été annulée/remboursée."
+        : data.refunded
+          ? "Virement remboursé en totalité, frais compris."
           : "Transaction annulée et remboursement effectué.",
-      data: result,
+      data,
     });
   } catch (error) {
     /**

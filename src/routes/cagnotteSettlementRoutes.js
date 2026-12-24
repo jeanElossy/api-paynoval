@@ -13,10 +13,7 @@
 
 const express = require("express");
 const { serviceControlGuard, describeFixed } = require("../middleware/serviceControl");
-const {
-  extractInternalToken,
-  matchesAnyToken,
-} = require("../utils/internalTokens");
+const { verifyInternalToken } = require("../middleware/verifyInternalToken");
 const { body, param, validationResult } = require("express-validator");
 const amlMiddleware = require("../middleware/aml");
 const {
@@ -29,37 +26,6 @@ const {
 } = require("../controllers/cagnotteSettlementController");
 
 const router = express.Router();
-
-function verifyInternalToken(req, res, next) {
-  const expected = String(
-    process.env.TX_CORE_INTERNAL_TOKEN ||
-      process.env.INTERNAL_TX_TOKEN ||
-      process.env.INTERNAL_TOKEN ||
-      ""
-  ).trim();
-
-  /**
-   * Comparaison en temps constant via `utils/internalTokens` — la MÊME
-   * implémentation que le reste du service.
-   */
-  const got = extractInternalToken(req);
-
-  if (!expected) {
-    return res.status(500).json({
-      success: false,
-      error: "TX_CORE_INTERNAL_TOKEN non configuré.",
-    });
-  }
-
-  if (!matchesAnyToken(got, [expected])) {
-    return res.status(401).json({
-      success: false,
-      error: "Non autorisé.",
-    });
-  }
-
-  return next();
-}
 
 function checkValidation(req, res, next) {
   const errors = validationResult(req);

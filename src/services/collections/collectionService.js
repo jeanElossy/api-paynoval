@@ -47,6 +47,7 @@ const mongoose = require("mongoose");
 const logger = require("../../logger");
 const { sanitizeMobileMoneyNextAction } = require("../transactions/providers/nextAction");
 const { publishDomainEvent } = require("../events/publisher");
+const { sendMoneyAlert } = require("../../utils/alert");
 const { getProviderAdapter } = require("../../providers/providerSelector");
 const { getCountryRegion } = require("../transactions/handlers/corridorValidation");
 
@@ -613,11 +614,35 @@ async function confirmCollection(conn, entree = {}) {
     return { intent, changed: false, outcome: "pending" };
   }
 
-  if (intent.status === "succeeded" || intent.status === "failed") {
+  if (intent.status === "succeeded" && echoue) {
     /**
-     * Déjà tranché. Un prestataire réémet ses rappels, c'est le protocole et
-     * non un accident : on ne rejoue rien.
+     * Le prestataire se dédit d'un encaissement déjà annoncé : la cagnotte a pu
+     * être créditée. On ne contre-passe rien seul, on alerte (2026-12-24).
      */
+    void sendMoneyAlert({
+      type: "COLLECTION_FAILURE_AFTER_SUCCESS",
+      reference: intent.reference,
+      provider: intent.provider,
+      amount: intent.amount,
+      currency: intent.currency,
+      consequence: "une cagnotte a été créditée d'un paiement que le prestataire dit échoué",
+    });
+    return { intent, changed: false, outcome: "conflict" };
+  }
+
+  if (intent.status === "succeeded") {
+    /**
+     * Déjà confirmé. Un prestataire réémet ses rappels, c'est le protocole —
+     * mais un doublon n'est un doublon que si l'encaissement a été ANNONCÉ
+     * (2026-12-24). Sans `settledAt`, l'annonce au backend avait échoué : la
+     * réémission était prise pour un rejeu, l'invité débité, la cagnotte jamais
+     * créditée. On rend « succeeded » : l'appelant annonce de nouveau (le
+     * backend dédoublonne sur la référence).
+     */
+    return { intent, changed: false, outcome: intent.settledAt ? "replay" : "succeeded" };
+  }
+
+  if (intent.status === "failed" && echoue) {
     return { intent, changed: false, outcome: "replay" };
   }
 
@@ -654,7 +679,7 @@ async function confirmCollection(conn, entree = {}) {
             lastErrorCode: "PROVIDER_DECLINED",
             lastErrorMessage: `Le prestataire a rendu « ${statutPrestataire} ».`,
           }
-        : {}),
+        : { lastErrorCode: "", lastErrorMessage: "" }),
     },
   };
 
@@ -692,7 +717,8 @@ async function confirmCollection(conn, entree = {}) {
           provider: intent.provider || "",
           amount: Number(intent.amount ?? 0),
           currency: String(intent.currency || ""),
-          cagnotteId: String(intent.cagnotteId || ""),
+          // Dans `target` : lu à la racine, l'identifiant partait toujours vide.
+          cagnotteId: String(intent.target?.cagnotteId || ""),
           /** Quatre derniers chiffres, jamais le numéro (règle B.4). */
           payerPhoneLast4: intent.payerPhoneLast4 || "",
           payerCountry: intent.payerCountry || "",
@@ -700,6 +726,22 @@ async function confirmCollection(conn, entree = {}) {
         },
       }
     : null;
+
+  if (intent.status === "failed") {
+    // Échec chez nous, argent arrivé chez le prestataire (réponse perdue, nouvel
+    // essai du payeur) : rien n'avait été rendu, le paiement compte. On le dit.
+    logger.warn("[collection] encaissement réussi APRÈS un échec enregistré : il est confirmé", {
+      reference: intent.reference,
+      previousError: intent.lastErrorCode || null,
+    });
+  }
+
+  /**
+   * L'état lu fait partie du filtre : deux rappels simultanés ne confirment
+   * qu'une fois, et ne publient qu'un événement.
+   */
+  const filtre = { _id: intent._id, status: intent.status };
+  let applique = true;
 
   let session = null;
 
@@ -712,8 +754,9 @@ async function confirmCollection(conn, entree = {}) {
   if (session && evenementCollection) {
     try {
       await session.withTransaction(async () => {
-        await Model.updateOne({ _id: intent._id }, changement, { session });
-        await publishDomainEvent(evenementCollection, session);
+        const maj = await Model.updateOne(filtre, changement, { session });
+        applique = maj?.modifiedCount !== 0;
+        if (applique) await publishDomainEvent(evenementCollection, session);
       });
     } finally {
       try {
@@ -730,11 +773,17 @@ async function confirmCollection(conn, entree = {}) {
       });
     }
 
-    await Model.updateOne({ _id: intent._id }, changement);
+    const maj = await Model.updateOne(filtre, changement);
+    applique = maj?.modifiedCount !== 0;
 
-    if (evenementCollection) {
+    if (applique && evenementCollection) {
       await publishDomainEvent(evenementCollection);
     }
+  }
+
+  if (!applique) {
+    // Une autre requête vient de trancher : on répond sur SON état.
+    return { intent, changed: false, outcome: "replay" };
   }
 
   logger.info("[collection] encaissement confirmé", {

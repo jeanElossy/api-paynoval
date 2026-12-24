@@ -24,15 +24,17 @@
  * font Stripe et Adyen, et c'est pourquoi ce module existe séparément plutôt
  * que dans la réconciliation, dont il violerait la règle fondatrice.
  *
- * ⚠️ LE WORKER EST DÉSACTIVÉ PAR DÉFAUT.
- * Un travail de fond qui déplace de l'argent ne s'allume pas tout seul au
- * premier déploiement. `SETTLEMENT_REPLAY_WORKER=true` l'active ; sans elle,
- * le rejeu reste disponible à la demande via `npm run replay:settlements`.
+ * ⚠️ ACTIF DÈS QU'UN RAIL RÉEL TOURNE (2026-12-24).
+ * Éteint par défaut, il laissait un paiement accepté puis interrompu attendre
+ * qu'une personne lance la commande. Il s'allume maintenant avec l'API
+ * Monerails, comme la reprise `monerailsSync`. `SETTLEMENT_REPLAY_WORKER=false`
+ * l'éteint, `true` le force ; sans rail réel il n'a rien à rejouer et le dit.
  */
 
 const { getTxConn } = require("../../config/db");
 const { withCronLock, WORKER_ID } = require("../cronLock");
 const { WORKERS, declareWorker } = require("../workerMetrics");
+const { describeMonerails } = require("../../providers/monerails/monerailsClient");
 const { LEASE_MS } = require("../webhooks/webhookIdempotency");
 const {
   settleExternalTransaction,
@@ -234,20 +236,25 @@ async function runReplayOnce(options = {}) {
   );
 }
 
+/** Pourquoi le rejeu ne tourne pas, ou `null` s'il doit tourner. */
+function replayDisabledReason(env = process.env) {
+  const flag = String(env.SETTLEMENT_REPLAY_WORKER ?? "").trim().toLowerCase();
+  if (flag === "false") return "SETTLEMENT_REPLAY_WORKER=false";
+  if (flag === "true") return null;
+  return describeMonerails(env).apiReady ? null : "aucun rail réel : API Monerails non prête";
+}
+
 /**
  * Démarre la boucle de rejeu.
  *
- * ⚠️ DÉSACTIVÉE PAR DÉFAUT — c'est délibéré et c'est le point le plus important
- * de ce fichier. Un travail de fond qui déplace de l'argent ne doit pas
- * s'allumer tout seul au premier déploiement : la décision de l'activer se
- * prend en connaissance de cause, après avoir regardé ce que la réconciliation
- * signale. Sans la variable, le rejeu reste entièrement disponible à la demande.
+ * Un travail de fond qui déplace de l'argent dit toujours s'il tourne, pourquoi,
+ * et avec quelle conséquence — voir `replayDisabledReason`.
  *
  * @returns {{stop: Function}|null} `null` si le worker est désactivé.
  */
 function startSettlementReplayWorker({
   intervalMs = Number(process.env.SETTLEMENT_REPLAY_INTERVAL_MS || 15 * 60 * 1000),
-  enabled = String(process.env.SETTLEMENT_REPLAY_WORKER ?? "false").toLowerCase() === "true",
+  enabled = replayDisabledReason() === null,
   /**
    * Travail d'un tour. Injectable pour que le test de câblage exerce le VRAI
    * `startSettlementReplayWorker` **sans déplacer d'argent** ni ouvrir de
@@ -257,13 +264,12 @@ function startSettlementReplayWorker({
 } = {}) {
   if (!enabled) {
     logger.info?.(
-      "[REPLAY] worker désactivé (SETTLEMENT_REPLAY_WORKER≠true) — " +
+      `[REPLAY] worker désactivé (${replayDisabledReason() || "à la demande"}) — ` +
         "le rejeu reste disponible via `npm run replay:settlements`."
     );
 
     /**
-     * Déclaré même éteint — et c'est ici que ça compte le plus : ce worker est
-     * éteint PAR DÉFAUT. Sans déclaration, `/metrics` serait muet à son sujet et
+     * Déclaré même éteint. Sans déclaration, `/metrics` serait muet à son sujet et
      * on ne pourrait pas distinguer « volontairement éteint » (`worker_enabled=0`)
      * de « censé tourner et jamais démarré » (`-1`).
      */
@@ -309,6 +315,7 @@ module.exports = {
   JOB_NAME,
   replaySettlementsOnce,
   runReplayOnce,
+  replayDisabledReason,
   startSettlementReplayWorker,
   takeForReplay,
 };

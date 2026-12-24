@@ -3,7 +3,8 @@
 const mongoose = require("mongoose");
 
 const { getTxConn } = require("../config/db");
-const { recordOperatorDecision } = require("../services/risk/stepUpReview");
+const logger = require("../logger");
+const { decideReview } = require("../services/risk/reviewDecision");
 const { TYPES, normalizeFor } = require("../services/risk/normalizeIdentifiers");
 
 const runs = () => require("../models/ReconciliationRun")(getTxConn());
@@ -69,21 +70,28 @@ exports.listReviewCases = async (req, res) => {
   res.json({ success: true, data: items, total, page: page(req), limit: limit(req) });
 };
 
+/** La décision agit sur le virement, pas seulement sur le dossier (`risk/reviewDecision`). */
 exports.decideReviewCase = async (req, res) => {
   const { decision, operatorId, note } = req.body || {};
-  const result = await recordOperatorDecision({
-    transactionId: req.params.transactionId,
-    decision,
-    operatorId,
-    note,
-    ReviewCase: reviewCases(),
-  });
 
-  if (!result.ok) return res.status(400).json({ success: false, error: result.error });
-  if (!result.changed) {
-    return res.status(409).json({ success: false, error: "Ce dossier est déjà tranché." });
+  try {
+    const data = await decideReview({ transactionId: req.params.transactionId, decision, operatorId, note });
+    res.json({ success: true, data });
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    // Une panne ne montre pas son message interne ; elle se journalise.
+    if (status >= 500) {
+      logger.error("[review] décision NON appliquée", {
+        transactionId: String(req.params.transactionId || ""),
+        message: err?.message || String(err),
+      });
+    }
+    res.status(status).json({
+      success: false,
+      code: err?.code || null,
+      error: status >= 500 ? "Décision non appliquée. Réessayez." : err.message,
+    });
   }
-  res.json({ success: true });
 };
 
 const riskPolicies = () => require("../services/risk/riskPolicy").getRiskPolicyService();

@@ -338,13 +338,11 @@ test("un verdict absent n'empêche pas d'ouvrir le dossier", async () => {
 });
 
 /* ========================================================================== */
-/* LE DÉPÔT DU CLIENT, LA DÉCISION, L'ÉCHÉANCE                                */
+/* LE DÉPÔT DU CLIENT, L'ÉCHÉANCE                                             */
 /* ========================================================================== */
 
 const {
-  OPERATOR_DECISIONS,
   recordCustomerSubmission,
-  recordOperatorDecision,
   expireOverdueCases,
 } = require("../src/services/risk/stepUpReview");
 
@@ -401,92 +399,7 @@ test("aucune pièce n'est stockée dans le dossier", async () => {
   assert.deepEqual(champs.sort(), ["status", "submittedAt"]);
 });
 
-test("une décision sans auteur est refusée", async () => {
-  // Une décision sans auteur n'est pas auditable, et c'est la première chose
-  // qu'un contrôle réclame.
-  const f = dossierFactice();
-
-  const out = await recordOperatorDecision({
-    transactionId: "T1",
-    decision: "approved",
-    operatorId: "",
-    ...f,
-  });
-
-  assert.equal(out.ok, false);
-  assert.match(out.error, /auteur/);
-  assert.equal(f.appels.length, 0);
-});
-
-test("une issue inventée est refusée", async () => {
-  const f = dossierFactice();
-
-  const out = await recordOperatorDecision({
-    transactionId: "T1",
-    decision: "peut_etre",
-    operatorId: "staff-1",
-    ...f,
-  });
-
-  assert.equal(out.ok, false);
-  assert.equal(f.appels.length, 0);
-  assert.deepEqual([...OPERATOR_DECISIONS], ["approved", "rejected"]);
-});
-
-test("une seconde décision n'écrase pas la première", async () => {
-  /**
-   * ⚠️ Sans ce filtre d'état, l'identité du véritable décideur disparaîtrait
-   * du dossier — remplacée par celle du dernier passant.
-   */
-  const f = dossierFactice();
-
-  await recordOperatorDecision({
-    transactionId: "T1",
-    decision: "approved",
-    operatorId: "staff-1",
-    ...f,
-  });
-
-  assert.deepEqual(f.appels[0].filtre.status.$in, [
-    "awaiting_customer",
-    "awaiting_operator",
-  ]);
-});
-
-test("la décision enregistre son auteur et sa date", async () => {
-  const f = dossierFactice();
-  const now = new Date("2026-09-23T12:00:00.000Z");
-
-  await recordOperatorDecision({
-    transactionId: "T1",
-    decision: "rejected",
-    operatorId: "staff-7",
-    note: "pièce illisible",
-    now,
-    ...f,
-  });
-
-  const set = f.appels[0].update.$set;
-  assert.equal(set.status, "rejected");
-  assert.equal(set.decidedBy, "staff-7");
-  assert.equal(set.decidedAt, now);
-});
-
-test("la note d'opérateur est bornée en longueur", async () => {
-  // Un champ de texte libre non borné dans une collection financière finit
-  // par contenir des copier-coller de pièces d'identité.
-  const f = dossierFactice();
-
-  await recordOperatorDecision({
-    transactionId: "T1",
-    decision: "approved",
-    operatorId: "staff-1",
-    note: "x".repeat(5000),
-    ...f,
-  });
-
-  assert.equal(f.appels[0].update.$set.operatorNote.length, 2000);
-});
+/* La décision de l'équipe : `reviewDecision.test.js` (elle agit sur le virement). */
 
 test("le balayage des échus est BORNÉ", async () => {
   /**

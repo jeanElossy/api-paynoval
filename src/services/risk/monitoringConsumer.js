@@ -118,6 +118,9 @@ const FRACTIONNEMENT = Object.freeze({
  * appliquée à la détection).
  */
 const SEUILS_DECLARATION = Object.freeze({
+  // Canada : 10 000 $, le seuil de déclaration CANAFE. Il manquait (2026-12-24) :
+  // le fractionnement n'était jamais surveillé sur ce corridor.
+  CAD: Number(process.env.AML_REPORTING_THRESHOLD_CAD || 10000),
   XOF: Number(process.env.AML_REPORTING_THRESHOLD_XOF || 5000000),
   EUR: Number(process.env.AML_REPORTING_THRESHOLD_EUR || 10000),
   USD: Number(process.env.AML_REPORTING_THRESHOLD_USD || 10000),

@@ -446,47 +446,54 @@ exports.verify = async (req, res) => {
     });
   }
 
+  /**
+   * ⚠️ L'ESSAI EST COMPTÉ AVANT D'ÊTRE JUGÉ (2026-12-24).
+   *
+   * Le compteur était lu, puis réécrit après la réponse du fournisseur : vingt
+   * codes envoyés en même temps lisaient tous « 0 » et passaient tous. La
+   * réservation est maintenant atomique — au-delà du plafond, le code n'est même
+   * pas présenté. Une panne du fournisseur rend l'essai.
+   */
+  let essai;
+  try {
+    essai = await modele().findOneAndUpdate(
+      { _id: doc._id, failedCheckCount: { $not: { $gte: SAISIES_FAUSSES_MAX } } },
+      { $inc: { failedCheckCount: 1 } },
+      { returnDocument: "after" }
+    );
+  } catch (err) {
+    return repondreEchecOtp(res, err, "essai non enregistré");
+  }
+
+  const bloquer = async () => {
+    const jusqua = new Date(Date.now() + FENETRE_MINUTES * 60 * 1000);
+    await modele().updateOne({ _id: doc._id }, { $set: { status: "blocked", blockedUntil: jusqua } });
+
+    logger.warn("[deposit-otp] saisies fausses répétées", { phone: last4(phoneE164) });
+
+    return res.status(429).json({
+      success: false,
+      error: "Trop de codes erronés. Réessaie plus tard.",
+      code: "OTP_BLOCKED",
+      blockedUntil: jusqua.toISOString(),
+    });
+  };
+
+  if (!essai) return bloquer();
+
   let verdict;
   try {
     verdict = await verifierCode({ phoneE164, code, sandboxUserId: sandboxUserIdOf(req) });
   } catch (err) {
+    await modele()
+      .updateOne({ _id: doc._id }, { $inc: { failedCheckCount: -1 } })
+      .catch((e) => logger.error("[deposit-otp] essai non rendu", { message: e?.message }));
     return repondreEchecOtp(res, err, "vérification impossible");
   }
 
   if (!verdict?.approved) {
-    /**
-     * ⚠️ CHAQUE SAISIE FAUSSE EST COMPTÉE, ET LE COMPTEUR BLOQUE.
-     *
-     * Sans ce compteur — absent de la version du bord — un code à six chiffres
-     * n'était borné que par la politique de Twilio. On ne délègue pas un
-     * contrôle de sécurité au plafond commercial d'un fournisseur.
-     */
-    const echecs = Number(doc.failedCheckCount || 0) + 1;
-    const trop = echecs >= SAISIES_FAUSSES_MAX;
-    const jusqua = trop ? new Date(Date.now() + FENETRE_MINUTES * 60 * 1000) : null;
-
-    await modele()
-      .updateOne(
-        { _id: doc._id },
-        trop
-          ? { $set: { failedCheckCount: echecs, status: "blocked", blockedUntil: jusqua } }
-          : { $set: { failedCheckCount: echecs } }
-      )
-      .catch(() => {});
-
-    if (trop) {
-      logger.warn("[deposit-otp] saisies fausses répétées", {
-        phone: last4(phoneE164),
-        echecs,
-      });
-
-      return res.status(429).json({
-        success: false,
-        error: "Trop de codes erronés. Réessaie plus tard.",
-        code: "OTP_BLOCKED",
-        blockedUntil: jusqua.toISOString(),
-      });
-    }
+    const echecs = Number(essai.failedCheckCount || 0);
+    if (echecs >= SAISIES_FAUSSES_MAX) return bloquer();
 
     return res.status(401).json({
       success: false,

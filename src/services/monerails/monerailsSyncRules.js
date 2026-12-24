@@ -69,6 +69,9 @@ const ACTIONS = Object.freeze({
 
 const FINAL_STATUSES = new Set(["completed", "failed"]);
 
+/** Versement dont les fonds sont réservés et qui n'attend plus personne. */
+const UNSENT_PROVIDER_STATUSES = new Set(["FUNDS_RESERVED", "CLAIMED_BY_RECIPIENT"]);
+
 /** Date, texte ISO ou horodatage en ms → ms ; illisible ⇒ `null` (jamais « maintenant »). */
 function toTime(value) {
   if (value instanceof Date) {
@@ -96,7 +99,7 @@ function providerAttemptOf(tx = {}) {
  * @returns {null | { kind, reason, submittedAt }}
  */
 function classifyCandidate(tx, now) {
-  if (!tx || tx.status !== "processing" || tx.mode !== "live") return null;
+  if (!tx || !["processing", "pending"].includes(tx.status) || tx.mode !== "live") return null;
 
   const kind = FLOW_KINDS[tx.flow];
   if (!kind) return null;
@@ -105,8 +108,29 @@ function classifyCandidate(tx, now) {
   if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM") return null;
 
   const execution = tx.metadata?.execution || {};
+
+  /**
+   * ARRÊT EN PLEIN ENVOI (2026-12-24). Le verrou est posé avant l'appel ; si le
+   * processus est mort avant d'écrire l'issue, `submittedAt` manque (ou date de
+   * l'essai d'avant) et la transaction n'était jamais reprise. On relit chez
+   * Monerails avant toute chose, comme pour une issue inconnue.
+   */
+  if (execution.inFlight === true) {
+    const startedAt = toTime(execution.startedAt);
+    return startedAt === null ? null : { kind, reason: "uncertain", submittedAt: startedAt };
+  }
+
   const submittedAt = toTime(execution.submittedAt);
-  if (submittedAt === null) return null; // jamais soumis : rien à reprendre
+
+  if (submittedAt === null) {
+    // Versement prêt mais jamais lancé : réclamé, approuvé après revue, ou
+    // initié juste avant un arrêt. Les fonds sont réservés, l'ordre doit partir.
+    if (kind !== "payout" || !UNSENT_PROVIDER_STATUSES.has(tx.providerStatus)) return null;
+    const readyAt = toTime(tx.claimedByRecipientAt) ?? toTime(tx.metadata?.review?.decidedAt) ?? toTime(tx.createdAt);
+    return readyAt === null ? null : { kind, reason: "uncertain", submittedAt: readyAt };
+  }
+
+  if (tx.status !== "processing") return null;
 
   const response = execution.providerResponse || {};
 
@@ -246,6 +270,7 @@ module.exports = {
   FLOW_KINDS,
   SYNC_FLOWS,
   TIMINGS,
+  UNSENT_PROVIDER_STATUSES,
   classifyCandidate,
   decideSyncAction,
   settlementPayloadFor,

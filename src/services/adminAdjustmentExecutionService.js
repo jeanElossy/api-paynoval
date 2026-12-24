@@ -176,12 +176,7 @@ function isDuplicateKeyError(err) {
 /* Session Mongo                                                              */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Les transactions multi-documents exigent un replica set. Atlas en est un, mais
- * un MongoDB local autonome ne l'est pas : plutôt que de casser le
- * développement, on retombe sur une exécution séquentielle. L'idempotence, elle,
- * ne dépend pas de la session — elle repose sur l'index unique.
- */
+/** Base sans jeu de réplicas : les transactions Mongo n'y existent pas. */
 function isTransactionUnsupported(err) {
   const message = String(err?.message || "");
 
@@ -193,42 +188,70 @@ function isTransactionUnsupported(err) {
   );
 }
 
+/**
+ * Tout l'ajustement dans UNE transaction Mongo, ou rien (2026-12-24).
+ *
+ * Sans session, le service exécutait les étapes l'une après l'autre : une panne
+ * au milieu laissait un client débité sans contrepartie, ou une ligne
+ * « confirmée » sans argent. Un ajustement n'est jamais urgent à ce point : on
+ * refuse (règle B.2), l'équipe réessaie quand la base répond.
+ */
 async function runInSession(work) {
-  const conn = getTxConn();
+  const unavailable = (err) => {
+    logger.error?.("[TX-CORE][ADJUSTMENT] REFUS : session atomique indisponible", {
+      message: err?.message || String(err),
+      consequence: "aucun mouvement n'a eu lieu ; l'ajustement reste à exécuter",
+    });
+    return createError(503, "Ajustement momentanément impossible : aucun mouvement n'a eu lieu.", {
+      code: "ATOMIC_SESSION_UNAVAILABLE",
+    });
+  };
 
   let session = null;
-
   try {
-    session = await conn.startSession();
+    session = await getTxConn().startSession();
   } catch (err) {
-    logger.warn?.(
-      `[TX-CORE][ADJUSTMENT] Session Mongo indisponible, exécution séquentielle : ${err?.message}`
-    );
-    return work(null);
+    throw unavailable(err);
   }
 
   try {
     let result = null;
-
     await session.withTransaction(async () => {
       result = await work(session);
     });
-
     return result;
   } catch (err) {
-    if (isTransactionUnsupported(err)) {
-      logger.warn?.(
-        "[TX-CORE][ADJUSTMENT] Transactions Mongo non supportées, exécution séquentielle"
-      );
-      return work(null);
-    }
-
+    if (isTransactionUnsupported(err)) throw unavailable(err);
     throw err;
   } finally {
     try {
       session.endSession();
     } catch {}
   }
+}
+
+/**
+ * Un rejeu doit retrouver LE MÊME ajustement. Un doublon qu'on ne retrouve pas,
+ * ou qui porte un autre montant, n'est pas un succès : l'écran disait « exécuté »
+ * alors qu'aucun argent n'avait bougé.
+ */
+function assertSameAdjustment(existing, { reference, amount, currency, direction }) {
+  const same =
+    existing &&
+    Number(existing.amount?.toString?.() ?? existing.amount) === amount &&
+    String(existing.metadata?.direction || direction) === direction &&
+    (!existing.currency || String(existing.currency).toUpperCase() === currency);
+
+  if (same) return;
+
+  logger.error?.("[TX-CORE][ADJUSTMENT] doublon non reconnu", {
+    reference,
+    retrouve: Boolean(existing),
+    consequence: "aucun mouvement passé par cet appel ; à vérifier à la main",
+  });
+  throw createError(409, "Un autre mouvement occupe déjà cette référence : rien n'a été exécuté.", {
+    code: "ADJUSTMENT_CONFLICT",
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -393,6 +416,7 @@ async function executeAdminAdjustment(payload = {}) {
   const alreadyExecuted = await findExecutedAdjustment({ userId, reference });
 
   if (alreadyExecuted) {
+    assertSameAdjustment(alreadyExecuted, { reference, amount, currency, direction });
     logger.info?.(
       `[TX-CORE][ADJUSTMENT] Rejeu ignoré pour ${reference} ` +
         `(transaction ${alreadyExecuted._id})`
@@ -449,8 +473,7 @@ async function executeAdminAdjustment(payload = {}) {
 
       /* Étape 2 — déplacer l'argent. La jambe susceptible d'échouer passe en
          premier (solde insuffisant côté client pour un débit, côté trésorerie
-         pour un crédit) : sans session Mongo, cet ordre évite de créditer
-         quelqu'un avant de découvrir que la contrepartie est à sec. */
+         pour un crédit). */
       const { TxWalletBalance } = getModels();
 
       if (isCredit) {
@@ -566,6 +589,7 @@ async function executeAdminAdjustment(payload = {}) {
        Le mouvement de l'autre appel fait foi, on ne rejoue rien. */
     if (isDuplicateKeyError(err)) {
       const existing = await findExecutedAdjustment({ userId, reference });
+      assertSameAdjustment(existing, { reference, amount, currency, direction });
       const balance = await readWalletAmount({ userId, currency });
 
       logger.warn?.(
@@ -573,7 +597,7 @@ async function executeAdminAdjustment(payload = {}) {
       );
 
       return {
-        transactionId: existing ? String(existing._id) : null,
+        transactionId: String(existing._id),
         reference,
         balanceBefore: null,
         balanceAfter: balance.amount,

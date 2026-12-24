@@ -2,51 +2,13 @@
 
 const express = require("express");
 const { serviceControlGuard, describeFixed } = require("../middleware/serviceControl");
-const {
-  extractInternalToken,
-  matchesAnyToken,
-} = require("../utils/internalTokens");
+const { verifyInternalToken } = require("../middleware/verifyInternalToken");
 const { body, validationResult } = require("express-validator");
 const {
   settleCagnotteVaultWithdrawal,
 } = require("../controllers/cagnotteVaultWithdrawalSettlementController");
 
 const router = express.Router();
-
-function verifyInternalToken(req, res, next) {
-  const expected = String(
-    process.env.TX_CORE_INTERNAL_TOKEN ||
-      process.env.INTERNAL_TX_TOKEN ||
-      process.env.INTERNAL_TOKEN ||
-      ""
-  ).trim();
-
-  /**
-   * ⚠️ La comparaison était un `!==` simple : le temps de réponse variait avec
-   * la longueur du préfixe commun, ce qui rend le jeton devinable caractère par
-   * caractère par une mesure statistique. `matchesAnyToken` (utils/internalTokens)
-   * compare en temps constant, et c'est la MÊME implémentation que le reste du
-   * service — le dépôt comptait quatre façons différentes de répondre à « ce
-   * jeton est-il valide ? », ce qui garantissait qu'elles divergeraient.
-   */
-  const got = extractInternalToken(req);
-
-  if (!expected) {
-    return res.status(500).json({
-      success: false,
-      error: "TX_CORE_INTERNAL_TOKEN non configuré.",
-    });
-  }
-
-  if (!matchesAnyToken(got, [expected])) {
-    return res.status(401).json({
-      success: false,
-      error: "Non autorisé.",
-    });
-  }
-
-  return next();
-}
 
 function checkValidation(req, res, next) {
   const errors = validationResult(req);

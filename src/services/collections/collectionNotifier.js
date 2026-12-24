@@ -23,13 +23,12 @@
  *
  * ── ⚠️ CE QUI SE PASSE SI CET APPEL ÉCHOUE ──────────────────────────────────
  *
- * L'encaissement reste `succeeded` chez nous, sans `settlementReference`. C'est
- * un ÉCART, et il est délibérément visible sous cette forme : le rapprochement
- * cherche exactement les intentions confirmées et non réglées.
+ * L'encaissement reste `succeeded` chez nous, sans `settledAt`. Deux chemins le
+ * reprennent : la réémission du rappel (`confirmCollection` ne la prend plus
+ * pour un doublon tant que rien n'est annoncé) et la reprise périodique
+ * (`collectionSync.js`), qui alerte à la troisième annonce refusée.
  *
- * On ne compense pas — il n'y a rien à compenser, l'argent est bien chez le
- * prestataire. On DÉTECTE, et l'appelant rend une erreur pour que le
- * prestataire réémette son rappel, ce qui refera passer par ici.
+ * On ne compense pas : l'argent est bien chez le prestataire.
  */
 
 const axios = require("axios");

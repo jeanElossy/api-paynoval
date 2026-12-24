@@ -97,6 +97,21 @@ const CONTRATS = Object.freeze({
     requis: Object.freeze(["transactionId"]),
   }),
 
+  "transaction.refunded.v1": Object.freeze({
+    aggregateType: "transaction",
+    champs: Object.freeze([
+      "transactionId",
+      "reference",
+      "senderId",
+      "receiverId",
+      "amount",
+      "currency",
+      "refundedAt",
+      "mode",
+    ]),
+    requis: Object.freeze(["transactionId", "amount", "currency"]),
+  }),
+
   "transaction.failed.v1": Object.freeze({
     aggregateType: "transaction",
     champs: Object.freeze([

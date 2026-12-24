@@ -233,6 +233,26 @@ async function getMarketRateDirect(from, to, { requestId } = {}) {
 }
 
 /**
+ * Montant de trésorerie AVEC SA DEVISE (2026-12-24).
+ *
+ * Quand le taux vers le CAD manque, le revenu reste dans sa devise d'origine.
+ * Le champ s'appelait pourtant `amountCAD`, et le normalisateur, faute de
+ * devise, écrivait « CAD » : 1 500 F CFA de frais entraient en trésorerie comme
+ * 1 500 dollars. `amountCAD` ne porte désormais que des dollars, sinon rien.
+ */
+function treasuryAmounts({ adminCurrency, amountAdmin, conversionRate }) {
+  const inCad = adminCurrency === "CAD";
+  return {
+    treasuryCurrency: adminCurrency,
+    amountInTreasuryCurrency: amountAdmin,
+    conversionRateToTreasury: conversionRate,
+    adminCurrency,
+    amountCAD: inCad ? amountAdmin : null,
+    conversionRateToCAD: inCad ? conversionRate : null,
+  };
+}
+
+/**
  * Convertit un montant vers la devise admin CAD.
  */
 async function convertToAdminCurrency({
@@ -512,9 +532,7 @@ async function computeFullQuote({ request, requestId }) {
   quote.result.feeRevenue = {
     sourceCurrency: request.fromCurrency,
     amount: Number(quote?.result?.fee || 0),
-    adminCurrency: feeRevenueAdmin.adminCurrency,
-    amountCAD: feeRevenueAdmin.amountAdmin,
-    conversionRateToCAD: feeRevenueAdmin.conversionRate,
+    ...treasuryAmounts(feeRevenueAdmin),
     calculatedAt: new Date().toISOString(),
   };
 
@@ -531,9 +549,7 @@ async function computeFullQuote({ request, requestId }) {
 
   quote.result.fxRevenue = {
     ...(quote.result.fxRevenue || {}),
-    adminCurrency: fxRevenueAdmin.adminCurrency,
-    amountCAD: fxRevenueAdmin.amountAdmin,
-    conversionRateToCAD: fxRevenueAdmin.conversionRate,
+    ...treasuryAmounts(fxRevenueAdmin),
     calculatedAt: new Date().toISOString(),
   };
 
@@ -640,38 +656,27 @@ function buildPublicQuotePayload({ quote }) {
   };
 }
 
+/**
+ * Verrou de prix rendu au client : même liste blanche que le devis public
+ * (2026-12-24). La règle tarifaire, la marge de change, les revenus et le
+ * détail de calcul partaient dans cette réponse ; ils restent en base.
+ */
 function buildLockResponsePayload({ doc }) {
-  const aliases = buildPricingAliases(doc.quoteId);
+  const { request, result } = buildPublicQuotePayload({ quote: doc });
 
   const base = {
     success: true,
     ok: true,
     mode: "LOCKED",
-
-    ...aliases,
-
+    ...buildPricingAliases(doc.quoteId),
     expiresAt: doc.expiresAt,
-    request: doc.request,
-    result: doc.result,
-    feeSource: doc.debug?.feeSource ?? Number(doc?.result?.fee || 0),
-    ruleApplied: doc.ruleApplied || null,
-    fxRuleApplied: doc.fxRuleApplied || null,
-    debug: doc.debug || null,
+    request,
+    result,
+    feeSource: result.fee,
   };
 
-  return {
-    ...base,
-
-    /**
-     * Compat front :
-     * - axios normalizeResponse peut retourner {...data}
-     * - certains appels lisent lockRes.data
-     * - d'autres lisent lockRes.data.data
-     */
-    data: {
-      ...base,
-    },
-  };
+  // Compatibilité : certains clients lisent `lockRes.data`, d'autres `lockRes.data.data`.
+  return { ...base, data: { ...base } };
 }
 
 /**

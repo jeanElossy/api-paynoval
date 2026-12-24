@@ -109,7 +109,7 @@ test("initiation : le lien naît dans la transaction de la réserve, le prestata
   const reserve = s.indexOf("tx.fundsReserved = true;");
   const create = s.indexOf("claimToken = await claimService.createClaim({");
   assert.ok(reserve > -1 && create > reserve, "le lien est créé après la réserve, dans la même unité");
-  assert.match(s, /if \(claimToken\) \{[\s\S]*?sendLinkAfterCommit[\s\S]*?\} else \{[\s\S]*?submitExternalExecution/);
+  assert.match(s, /if \(underReview\) \{[\s\S]*?\} else if \(claimToken\) \{[\s\S]*?sendLinkAfterCommit[\s\S]*?\} else \{[\s\S]*?submitExternalExecution/);
   // Refus AVANT toute réserve sans numéro ni base de lien.
   assert.ok(s.indexOf('code: "RECIPIENT_PHONE_REQUIRED"') < reserve);
   assert.ok(s.indexOf('code: "CLAIM_LINK_UNCONFIGURED"') < reserve);
@@ -121,7 +121,7 @@ test("l'expéditeur ne confirme plus lui-même un transfert vers un tiers", () =
 
 test("aucun versement non réclamé ne part chez le prestataire, quel que soit l'appelant", () => {
   const s = src("services/transactions/handlers/submitExternalExecution.js");
-  const guard = s.indexOf('if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM")');
+  const guard = s.indexOf('if (current.providerStatus === "AWAITING_RECIPIENT_CLAIM")');
   const call = s.indexOf("await resolved.execute(");
   assert.ok(guard > -1 && guard < call);
 });

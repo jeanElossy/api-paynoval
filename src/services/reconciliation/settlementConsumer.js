@@ -45,6 +45,7 @@ const GROUPE = "settlement-reconciliation";
 const EVENEMENTS = Object.freeze([
   "transaction.confirmed.v1",
   "transaction.cancelled.v1",
+  "transaction.refunded.v1",
 ]);
 
 let _ProcessedEvent = null;

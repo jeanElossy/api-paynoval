@@ -82,7 +82,7 @@ initErrorTracking();
 
 const path = require("path");
 const fs = require("fs");
-const crypto = require("crypto");
+const { timingSafeEqualStr } = require("./utils/internalTokens");
 const express = require("express");
 const helmet = require("helmet");
 const compression = require("compression");
@@ -187,15 +187,6 @@ const tryRequire = (name) => {
     return null;
   }
 };
-
-function timingSafeEqualStr(a, b) {
-  const aa = Buffer.from(String(a || "").trim(), "utf8");
-  const bb = Buffer.from(String(b || "").trim(), "utf8");
-
-  if (aa.length !== bb.length) return false;
-
-  return crypto.timingSafeEqual(aa, bb);
-}
 
 function getInternalTokens() {
   const legacy = String(
@@ -611,7 +602,9 @@ app.use(
   })
 );
 
-app.get("/openapi.yaml", (_req, res) => {
+// Mêmes gardes que `/docs` : la description de l'API interne se lisait sans
+// aucune identification en production (2026-12-24).
+app.get("/openapi.yaml", docsGuards, (_req, res) => {
   try {
     res.setHeader("Content-Type", "text/yaml; charset=utf-8");
     res.send(fs.readFileSync(OPENAPI_PATH, "utf8"));
@@ -623,7 +616,7 @@ app.get("/openapi.yaml", (_req, res) => {
   }
 });
 
-app.get("/openapi.json", (_req, res) => res.json(openapiSpec));
+app.get("/openapi.json", docsGuards, (_req, res) => res.json(openapiSpec));
 
 // ─────────────────────────────────────────────────────────────
 // Sanitizers
@@ -1023,7 +1016,8 @@ app.use(globalRateLimiter);
 // ─────────────────────────────────────────────────────────────
 const slowDown = tryRequire("express-slow-down");
 
-const authLimiter = rateLimit({
+const authLimiter = require("./middleware/sharedRateLimit").sharedRateLimit({
+  prefix: "rl:tx-core-auth:",
   windowMs: 10 * 60 * 1000,
   max: 30,
   standardHeaders: true,
@@ -1999,7 +1993,7 @@ async function bootstrap() {
     reconciliationWorker = startReconciliationWorker();
 
     /**
-     * ⚠️ CELUI-CI DÉPLACE DE L'ARGENT — ET IL EST DÉSACTIVÉ PAR DÉFAUT.
+     * ⚠️ CELUI-CI DÉPLACE DE L'ARGENT — ACTIF DÈS QU'UN RAIL RÉEL TOURNE.
      *
      * Il termine des règlements que nous avions DÉJÀ acceptés : des rappels
      * prestataire authentifiés dont le traitement s'est interrompu, et que plus
@@ -2010,8 +2004,8 @@ async function bootstrap() {
      *   - la réconciliation DÉDUIT des écarts et ne corrige rien ;
      *   - le rejeu ACHÈVE un engagement déjà pris.
      *
-     * `SETTLEMENT_REPLAY_WORKER=true` l'active. Sans cette variable, le rejeu
-     * reste entièrement disponible à la demande (`npm run replay:settlements`,
+     * `SETTLEMENT_REPLAY_WORKER=false` l'éteint. Le rejeu reste disponible à la
+     * demande (`npm run replay:settlements`,
      * avec `--dry-run` pour voir sans agir).
      */
     settlementReplayWorker = startSettlementReplayWorker();
@@ -2099,7 +2093,25 @@ process.on("uncaughtException", (err) => {
   process.exit(1);
 });
 
+let stopping = false;
+
 const graceful = async (signal) => {
+  if (stopping) return;
+  stopping = true;
+
+  /**
+   * Délai MAXIMUM (2026-12-24). `server.close` attend la dernière connexion :
+   * un client qui garde la sienne ouverte retenait l'arrêt sans fin, et
+   * l'hébergeur finissait par tuer le processus sans prévenir.
+   */
+  const limitMs = Math.max(5000, Number(process.env.SHUTDOWN_TIMEOUT_MS || 25000));
+  setTimeout(() => {
+    logger.error(`[${signal}] Arrêt forcé après ${limitMs} ms`, {
+      consequence: "requêtes encore ouvertes coupées ; les baux et reprises prennent le relais",
+    });
+    process.exit(1);
+  }, limitMs).unref();
+
   /**
    * VIDAGE AVANT FERMETURE.
    *
@@ -2160,7 +2172,10 @@ const graceful = async (signal) => {
     }
 
     if (server) {
-      await new Promise((resolve) => server.close(resolve));
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeIdleConnections?.();
+      });
       logger.info("HTTP server fermé");
     }
 

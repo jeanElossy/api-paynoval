@@ -15,9 +15,9 @@
  * Défenses :
  *   - le lien est à usage unique : le passage `open → claimed` est une mise à
  *     jour CONDITIONNELLE ; deux soumissions simultanées n'en gagnent qu'une ;
- *   - chaque échec (réponse OU code faux) est compté par un `$inc` atomique,
- *     HORS de toute transaction (un échec ne s'annule pas avec elle), et le
- *     cinquième bloque le lien et prévient l'expéditeur ;
+ *   - chaque essai (réponse OU code) est compté AVANT d'être jugé, par une mise
+ *     à jour conditionnelle HORS de toute transaction (un échec ne s'annule pas
+ *     avec elle), et le troisième échec bloque le lien et prévient l'expéditeur ;
  *   - un code SMS expire en 10 minutes, ne sert qu'une fois, et ses envois sont
  *     bornés (cinq, une minute d'écart) ;
  *   - le jeton, le code et la réponse ne sont jamais journalisés ni renvoyés ;
@@ -216,35 +216,54 @@ async function requestCode(token, { now = Date.now() } = {}) {
 }
 
 /**
- * Un échec de plus, compté atomiquement. Au dernier permis
- * (`MAX_FAILED_ATTEMPTS`, trois), le lien se bloque et l'expéditeur est
- * prévenu. Rend les essais restants.
+ * RÉSERVE un essai AVANT de juger les preuves (2026-12-24). L'échec était compté
+ * après la comparaison : des requêtes parallèles obtenaient autant de réponses
+ * qu'elles étaient nombreuses, bien au-delà des trois essais. Une mise à jour
+ * conditionnelle sur le compteur lu n'en laisse passer qu'une à la fois.
+ * Rend le numéro de cet essai.
  */
-async function registerFailure(claim, tx) {
-  const after = await ClaimModel().findOneAndUpdate(
-    { _id: claim._id, status: CLAIM_STATUSES.OPEN },
-    { $inc: { failedAttempts: 1 } },
-    { returnDocument: "after" }
-  ).lean();
+async function reserveAttempt(claim) {
+  const used = Number(claim.failedAttempts || 0);
+  if (used >= rules.MAX_FAILED_ATTEMPTS) throw claimError("CLAIM_LOCKED");
 
-  const failed = Number(after?.failedAttempts || rules.MAX_FAILED_ATTEMPTS);
-  if (failed >= rules.MAX_FAILED_ATTEMPTS) {
-    const locked = await ClaimModel().updateOne(
-      { _id: claim._id, status: CLAIM_STATUSES.OPEN },
-      { $set: { status: CLAIM_STATUSES.LOCKED, lockedAt: new Date() } }
-    );
-    if (locked.modifiedCount) {
-      logger.warn("[claim] lien BLOQUÉ après trop d'essais", { transactionId: String(claim.transaction) });
-      try {
-        const { notifyTransactionEvent } = require("../transactions/transactionNotificationService");
-        await notifyTransactionEvent(tx, "claim_locked", null, tx?.senderCurrencySymbol);
-      } catch (err) {
-        logger.error("[claim] expéditeur NON prévenu du blocage", { transactionId: String(claim.transaction), message: err?.message });
-      }
-    }
-    return 0;
+  const out = await ClaimModel().updateOne(
+    { _id: claim._id, status: CLAIM_STATUSES.OPEN, failedAttempts: used === 0 ? { $in: [0, null] } : used },
+    { $set: { failedAttempts: used + 1 } }
+  );
+  if (!out.modifiedCount) throw claimError("CLAIM_BUSY");
+  return used + 1;
+}
+
+/** Les preuves étaient bonnes : l'essai réservé n'est pas un échec. */
+async function giveBackAttempt(claim, attempt) {
+  await ClaimModel().updateOne({ _id: claim._id, failedAttempts: attempt }, { $set: { failedAttempts: attempt - 1 } });
+}
+
+async function notifySender(tx, event) {
+  try {
+    const { notifyTransactionEvent } = require("../transactions/transactionNotificationService");
+    await notifyTransactionEvent(tx, event, null, tx?.senderCurrencySymbol);
+  } catch (err) {
+    logger.error("[claim] expéditeur NON prévenu", { transactionId: String(tx?._id || ""), event, message: err?.message });
   }
-  return Math.max(0, rules.MAX_FAILED_ATTEMPTS - failed);
+}
+
+/**
+ * L'essai réservé était mauvais. Au dernier permis (`MAX_FAILED_ATTEMPTS`,
+ * trois), le lien se bloque et l'expéditeur est prévenu. Rend les essais restants.
+ */
+async function registerFailure(claim, tx, attempt) {
+  if (attempt < rules.MAX_FAILED_ATTEMPTS) return rules.MAX_FAILED_ATTEMPTS - attempt;
+
+  const locked = await ClaimModel().updateOne(
+    { _id: claim._id, status: CLAIM_STATUSES.OPEN },
+    { $set: { status: CLAIM_STATUSES.LOCKED, lockedAt: new Date() } }
+  );
+  if (locked.modifiedCount) {
+    logger.warn("[claim] lien BLOQUÉ après trop d'essais", { transactionId: String(claim.transaction) });
+    await notifySender(tx, "claim_locked");
+  }
+  return 0;
 }
 
 /** Vérifie les deux preuves, sans rien écrire. */
@@ -300,10 +319,13 @@ async function claim({ token, answer, code, now = Date.now() }) {
   if (blocker) throw claimError(blocker);
   if (!doc.otpHash) throw claimError("OTP_REQUIRED");
 
+  const attempt = await reserveAttempt(doc);
+
   if (!proofsMatch({ claim: doc, tx, answer, code, now })) {
-    const attemptsLeft = await registerFailure(doc, tx);
+    const attemptsLeft = await registerFailure(doc, tx, attempt);
     throw claimError(attemptsLeft ? "CLAIM_PROOF_INVALID" : "CLAIM_LOCKED", { attemptsLeft });
   }
+  await giveBackAttempt(doc, attempt);
 
   /**
    * IDENTITÉ EXIGÉE (2026-12-15) : les preuves sont bonnes, mais l'argent ne
@@ -371,10 +393,11 @@ async function refuse({ token, code, now = Date.now() }) {
   if (blocker) throw claimError(blocker);
   if (!doc.otpHash) throw claimError("OTP_REQUIRED");
 
+  const attempt = await reserveAttempt(doc);
   const codeOk =
     rules.isWellFormedOtp(code) && !rules.otpExpired({ claim: doc, now }) && verifySecurityAnswerHash(String(code), doc.otpHash);
   if (!codeOk) {
-    const attemptsLeft = await registerFailure(doc, tx);
+    const attemptsLeft = await registerFailure(doc, tx, attempt);
     throw claimError(attemptsLeft ? "CLAIM_PROOF_INVALID" : "CLAIM_LOCKED", { attemptsLeft });
   }
 
@@ -499,6 +522,43 @@ async function resendClaimLink({ transactionId, senderId, now = Date.now() }) {
     phoneLast4: doc.recipientPhoneLast4 || null,
     resendsLeft: Math.max(0, rules.MAX_LINK_RESENDS - (Number(doc.linkResendCount || 0) + 1)),
   };
+}
+
+/* ── Après une revue anti-blanchiment (2026-12-24) ─────────────────────── */
+
+/** Le lien vit aussi longtemps que la transaction, dont l'échéance vient de repartir. */
+async function extendClaimAfterReview({ transactionId, expiresAt, session = null }) {
+  await ClaimModel().updateOne(
+    { transaction: transactionId, status: CLAIM_STATUSES.OPEN },
+    { $set: { expiresAt } },
+    session ? { session } : undefined
+  );
+}
+
+/**
+ * Premier envoi du lien d'un transfert APPROUVÉ : il n'était pas parti à
+ * l'initiation. Le jeton d'origine n'est écrit nulle part en clair : on en tire
+ * un nouveau. Ne compte pas dans les renvois de l'expéditeur.
+ */
+async function sendLinkAfterReview({ transactionId }) {
+  const doc = await ClaimModel()
+    .findOne({ transaction: new mongoose.Types.ObjectId(String(transactionId)) })
+    .select("+recipientPhoneE164")
+    .lean();
+  if (!doc) throw claimError("CLAIM_NOT_FOUND");
+
+  const tx = await runtime.Transaction.findById(doc.transaction)
+    .select("status mode amountTarget currencyTarget localCurrencySymbol senderName")
+    .lean();
+  const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status });
+  if (blocker) throw claimError(blocker);
+
+  return sendLinkAfterCommit({
+    tx: { ...tx, _id: doc.transaction },
+    token: await rotateToken(doc),
+    recipientPhoneE164: doc.recipientPhoneE164,
+    senderName: tx?.senderName || "",
+  });
 }
 
 /* ── Identité du destinataire (2026-12-15) ─────────────────────────────── */
@@ -632,7 +692,11 @@ async function completeIdentity({ token, now = Date.now(), env = process.env, de
 
     logger.info("[claim-identity] décision relue", { claimId: String(doc._id), decision, nameMatches });
 
-    if (decision === IDENTITY_STATUSES.REJECTED) throw claimError("IDENTITY_REJECTED");
+    if (decision === IDENTITY_STATUSES.REJECTED) {
+      // Le message promettait « l'expéditeur a été prévenu » sans que rien ne parte.
+      await notifySender(tx, "claim_rejected");
+      throw claimError("IDENTITY_REJECTED");
+    }
     if (decision !== IDENTITY_STATUSES.APPROVED) return { claimed: false, identityStatus: decision };
   }
 
@@ -646,6 +710,8 @@ module.exports = {
   completeIdentity,
   identityConfigured,
   sendLinkAfterCommit,
+  extendClaimAfterReview,
+  sendLinkAfterReview,
   inspect,
   requestCode,
   claim,

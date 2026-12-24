@@ -2,7 +2,7 @@
 
 const runtime = require("../shared/runtime");
 const { pickAuthedUserId } = require("../shared/helpers");
-const { toPublicTransaction } = require("../../../models/transactionSerializer");
+const { toClientTransaction } = require("../../../models/transactionSerializer");
 const { buildOwnershipQuery } = require("../shared/ownershipQuery");
 const { resolveHistoryWindow, applyHistoryWindow } = require("../../sandbox/historyWindow");
 
@@ -121,7 +121,7 @@ function assertNoSecrets(projection, secretFields) {
  */
 function createListInternal({
   Transaction,
-  toPublic = toPublicTransaction,
+  toPublic = toClientTransaction,
   secretFields = require("../../../models/transactionSerializer").SECRET_FIELDS,
   projection = LIST_PROJECTION,
   maxLimit = DEFAULT_MAX_LIMIT,

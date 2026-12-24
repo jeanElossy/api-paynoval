@@ -136,10 +136,13 @@ function safeEqualHex(a, b) {
  * à mesure que les transactions en attente se confirment ou tombent en
  * auto-cancel.
  *
- * Sans `SECURITY_ANSWER_PEPPER`, le comportement reste rigoureusement celui
- * d'avant : la variable est optionnelle, et son absence ne casse aucun
- * démarrage. Elle est volontairement HORS de `.env.example`, que `dotenv-safe`
- * traite comme une liste d'obligations.
+ * ── SEL ET CALCUL LENT (2026-12-24) ─────────────────────────────────────────
+ *
+ * Sans la variable, l'empreinte restait un SHA-256 nu. Toute nouvelle réponse
+ * est désormais hachée par scrypt avec un sel propre à la transaction, poivre
+ * en plus s'il est posé : deux réponses identiques n'ont plus la même
+ * empreinte, et une table précalculée ne sert à rien. C'est ce que l'OWASP
+ * demande pour un secret court. Format : `scrypt$<sel>$<empreinte>`.
  */
 function getSecurityAnswerPepper() {
   return String(process.env.SECURITY_ANSWER_PEPPER || "").trim();
@@ -152,10 +155,18 @@ function hmacSha256Hex(value, key) {
     .digest("hex");
 }
 
+const SCRYPT_PREFIX = "scrypt$";
+
+function scryptHex(value, salt) {
+  const pepper = getSecurityAnswerPepper();
+  const secret = pepper ? hmacSha256Hex(value, pepper) : String(value || "").trim();
+  return crypto.scryptSync(secret, salt, 32).toString("hex");
+}
+
 /** Empreinte à écrire pour toute NOUVELLE transaction. */
 function hashSecurityAnswer(value) {
-  const pepper = getSecurityAnswerPepper();
-  return pepper ? hmacSha256Hex(value, pepper) : sha256Hex(value);
+  const salt = crypto.randomBytes(16).toString("hex");
+  return `${SCRYPT_PREFIX}${salt}$${scryptHex(value, salt)}`;
 }
 
 /**
@@ -172,6 +183,11 @@ function hashSecurityAnswer(value) {
 function verifySecurityAnswerHash(provided, storedHash) {
   const stored = String(storedHash || "");
   if (!stored) return false;
+
+  if (stored.startsWith(SCRYPT_PREFIX)) {
+    const [, salt, digest] = stored.split("$");
+    return Boolean(salt && digest) && safeEqualHex(scryptHex(provided, salt), digest);
+  }
 
   if (!looksLikeSha256Hex(stored)) {
     return safeEqualHex(sha256Hex(provided), sha256Hex(stored));

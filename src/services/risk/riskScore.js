@@ -296,7 +296,7 @@ function computeRiskScore(input = {}) {
     );
   } else {
     for (const signal of verdictBaseline.signals) {
-      const poids = WEIGHTS[signal.code];
+      const poids = W[signal.code];
 
       /**
        * Un code sans poids déclaré serait compté zéro EN SILENCE — donc une

@@ -68,6 +68,9 @@ const STATUS_TYPES = Object.freeze({
    */
   locked: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
   claim_locked: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
+  claim_rejected: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
+  /* Vérification terminée (2026-12-24) : le virement reprend, le destinataire l'apprend. */
+  review_approved: { sender: 'TRANSACTION_SENT', receiver: 'TRANSACTION_RECEIVED' },
 });
 
 /**
@@ -108,6 +111,7 @@ const OPERATION_STATUS_TYPES = Object.freeze({
   }),
   WITHDRAWAL: Object.freeze({
     initiated: 'WITHDRAWAL_PENDING',
+    review_approved: 'WITHDRAWAL_PENDING',
     pending: 'WITHDRAWAL_PENDING',
     processing: 'WITHDRAWAL_PENDING',
     confirmed: 'WITHDRAWAL_SUCCEEDED',

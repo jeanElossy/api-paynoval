@@ -3,7 +3,7 @@
 /** POST /api/v1/promotions/preview — the discount a client would get. */
 
 const express = require("express");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 
 const { protect } = require("../middleware/authMiddleware");
 const { previewPromotion } = require("../services/promotions/promotionRedemption");
@@ -11,7 +11,8 @@ const { previewPromotion } = require("../services/promotions/promotionRedemption
 const router = express.Router();
 
 // Guessing codes must stay slow.
-const limiter = rateLimit({
+const limiter = sharedRateLimit({
+  prefix: "rl:tx-core-promo:",
   windowMs: 60 * 1000,
   max: 12,
   standardHeaders: true,

@@ -353,91 +353,15 @@ const {
 const buildCagnotteVaultPositionModel = require("../models/CagnotteVaultPosition");
 const { debitPosition, positionToJSON } = require("../services/cagnotte/vaultPosition");
 const { assertSupportedCagnotteCurrency } = require("../services/cagnotte/currencies");
-const { modeMatchFilter } = require("../utils/accountMode");
+const { roundMoney } = require("../services/pricingSnapshotNormalizer");
 const {
   loadCagnotteScope,
   assertUserInCagnotteScope,
 } = require("../services/cagnotte/cagnotteScope");
 const logger = require("../utils/logger");
 
-function normalizeCurrencyCode(raw) {
-  const s = String(raw || "").trim().toUpperCase();
-  if (!s) return "";
-  const cleaned = s.replace(/[^A-Z]/g, "");
-  if (cleaned === "US" || cleaned === "USDOLLAR") return "USD";
-  if (cleaned === "CAD" || cleaned.endsWith("CAD")) return "CAD";
-  if (cleaned === "EUR") return "EUR";
-  if (cleaned === "XOF" || cleaned.includes("CFA")) return "XOF";
-  if (cleaned === "XAF") return "XAF";
-  if (cleaned.length >= 3) return cleaned.slice(0, 3);
-  return cleaned;
-}
-
 function round2(n) {
   return Math.round(Number(n || 0) * 100) / 100;
-}
-
-function toUserClauses(userId) {
-  const id = String(userId || "").trim();
-  if (!id) return [];
-
-  const clauses = [
-    { userId: id },
-    { user: id },
-    { ownerId: id },
-    { owner: id },
-  ];
-
-  if (mongoose.Types.ObjectId.isValid(id)) {
-    const oid = new mongoose.Types.ObjectId(id);
-    clauses.push(
-      { userId: oid },
-      { user: oid },
-      { ownerId: oid },
-      { owner: oid }
-    );
-  }
-
-  return clauses;
-}
-
-async function findWalletForUser({ TxWalletBalance, userId, currency, accountMode, session }) {
-  const cur = normalizeCurrencyCode(currency);
-  return TxWalletBalance.findOne({
-    currency: cur,
-    ...modeMatchFilter(accountMode),
-    $or: toUserClauses(userId),
-  }).session(session);
-}
-
-async function ensureWalletForUser({ TxWalletBalance, userId, currency, accountMode, session }) {
-  let wallet = await findWalletForUser({
-    TxWalletBalance,
-    userId,
-    currency,
-    accountMode,
-    session,
-  });
-
-  if (wallet) return wallet;
-
-  const docs = await TxWalletBalance.create(
-    [
-      {
-        mode: accountMode,
-        userId: String(userId),
-        currency: normalizeCurrencyCode(currency),
-        amount: 0,
-        availableAmount: 0,
-        reservedAmount: 0,
-        status: "ACTIVE",
-        isActive: true,
-      },
-    ],
-    { session }
-  );
-
-  return docs[0];
 }
 
 exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
@@ -465,8 +389,6 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
   const cId = String(cagnotteId || "").trim();
   const m = String(mode || "").trim().toLowerCase();
 
-  const creditAmount = round2(credit?.amount);
-
   /**
    * ⚠️ Devise STRICTE, plus `normalizeCurrencyCode` : celui-ci tronquait tout
    * code inconnu à trois lettres (« USDT » → « USD »). Sur un retrait, une
@@ -478,6 +400,10 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
   } catch (err) {
     return res.status(err.status || 422).json({ success: false, code: err.code, error: err.message });
   }
+
+  // Arrondi DE LA DEVISE : le franc CFA n'a pas de centimes. Portefeuille,
+  // position et grand livre reçoivent ainsi exactement le même montant.
+  const creditAmount = roundMoney(credit?.amount, creditCurrency);
 
   if (!ref || !idem || !beneficiaryUserId || !vId || !cId) {
     return res.status(400).json({
@@ -630,31 +556,16 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
         session,
       });
 
-      const userWallet = await ensureWalletForUser({
-        TxWalletBalance,
-        userId: beneficiaryUserId,
-        currency: creditCurrency,
-        accountMode,
+      /**
+       * Par la primitive du portefeuille (2026-12-24). La création locale posait
+       * `userId` là où le schéma exige `user` : un bénéficiaire sans portefeuille
+       * dans cette devise ne pouvait JAMAIS retirer sa cagnotte. `credit` crée le
+       * portefeuille au besoin, vérifie son mode et refuse un compte suspendu.
+       */
+      const updatedUserWallet = await TxWalletBalance.credit(beneficiaryUserId, creditCurrency, creditAmount, {
         session,
+        mode: accountMode,
       });
-
-      const updatedUserWallet = await TxWalletBalance.findOneAndUpdate(
-        // Portefeuille du mode de la cagnotte : jamais d'un monde à l'autre.
-        { _id: userWallet._id, ...modeMatchFilter(accountMode) },
-        {
-          $inc: {
-            amount: creditAmount,
-            availableAmount: creditAmount,
-          },
-        },
-        { returnDocument: "after", session }
-      );
-
-      if (!updatedUserWallet) {
-        const refus = new Error("Impossible de créditer le wallet utilisateur.");
-        refus.statusCode = 409;
-        throw refus;
-      }
 
       const settlementDocs = await CagnotteVaultWithdrawalSettlement.create(
         [

@@ -111,45 +111,35 @@ test("le bug d'origine est bien reproduit quand on réintroduit .escape()", () =
   });
 });
 
-test("sans poivre, l'empreinte reste exactement celle d'avant (sha256 nu)", () => {
-  const crypto = require("node:crypto");
-  const { hashSecurityAnswer } = loadHelpers();
-
-  withPepper(null, () => {
-    const expected = crypto
-      .createHash("sha256")
-      .update("Abidjan")
-      .digest("hex");
-
-    assert.equal(hashSecurityAnswer("Abidjan"), expected);
-  });
-});
-
-test("avec poivre, l'empreinte change et n'est plus devinable par table arc-en-ciel", () => {
-  const crypto = require("node:crypto");
-  const { hashSecurityAnswer } = loadHelpers();
-
-  const nu = crypto.createHash("sha256").update("Abidjan").digest("hex");
-
-  withPepper("poivre-de-test", () => {
-    const peppered = hashSecurityAnswer("Abidjan");
-
-    assert.notEqual(peppered, nu);
-    assert.match(peppered, /^[a-f0-9]{64}$/);
-  });
-});
-
-test("compat ascendante : une empreinte sha256 nue reste vérifiable après activation du poivre", () => {
+test("chaque réponse a son sel : même réponse, empreintes différentes, avec ou sans poivre", () => {
   const { hashSecurityAnswer, verifySecurityAnswerHash } = loadHelpers();
 
-  // Empreinte écrite AVANT l'activation du poivre — une transaction en attente.
-  const ancienne = withPepper(null, () => hashSecurityAnswer("l'ecole"));
+  for (const pepper of [null, "poivre-de-test"]) {
+    withPepper(pepper, () => {
+      const a = hashSecurityAnswer("Abidjan");
+      const b = hashSecurityAnswer("Abidjan");
 
-  // Le poivre est activé ; la transaction en attente doit rester confirmable,
-  // sinon l'activation de la variable annulerait tous les virements en cours.
+      assert.match(a, /^scrypt\$[a-f0-9]{32}\$[a-f0-9]{64}$/);
+      assert.notEqual(a, b, "sans sel, deux réponses identiques se reconnaissent en base");
+      assert.equal(verifySecurityAnswerHash("Abidjan", a), true);
+      assert.equal(verifySecurityAnswerHash("abidjan", a), false);
+    });
+  }
+});
+
+test("les empreintes déjà en base restent vérifiables (sha256 nu, puis HMAC)", () => {
+  const crypto = require("node:crypto");
+  const { verifySecurityAnswerHash } = loadHelpers();
+
+  const nue = crypto.createHash("sha256").update("l'ecole").digest("hex");
+  const poivree = crypto.createHmac("sha256", "poivre-de-test").update("l'ecole").digest("hex");
+
+  // Sinon la mise à jour rendrait inconfirmables tous les virements en attente.
   withPepper("poivre-de-test", () => {
-    assert.equal(verifySecurityAnswerHash("l'ecole", ancienne), true);
-    assert.equal(verifySecurityAnswerHash("mauvaise", ancienne), false);
+    for (const ancienne of [nue, poivree]) {
+      assert.equal(verifySecurityAnswerHash("l'ecole", ancienne), true);
+      assert.equal(verifySecurityAnswerHash("mauvaise", ancienne), false);
+    }
   });
 });
 

@@ -31,6 +31,7 @@
 const {
   enforceDepositPhoneTrust,
 } = require("../services/risk/depositPhoneTrust");
+const { setPhone } = require("../services/transactions/shared/initiationFacts");
 
 module.exports = async function requireTrustedDepositPhone(req, res, next) {
   try {
@@ -50,7 +51,8 @@ module.exports = async function requireTrustedDepositPhone(req, res, next) {
      * une seconde fois.
      */
     if (applique && phoneE164) {
-      req.body.phoneNumber = phoneE164;
+      // Sous TOUS ses noms : le corridor lit `fromPhone` ou `toPhone` d'abord.
+      setPhone(req.body, phoneE164);
     }
 
     return next();

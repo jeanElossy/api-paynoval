@@ -106,7 +106,7 @@ test("la branche payout refuse la confirmation par l'expéditeur (2026-11-04)", 
 test("la branche transfert interne consulte toujours la machine", () => {
   assert.match(
     SOURCE,
-    /assertTransition\(tx\.status,\s*"confirmed"\)/,
+    /assertTransition\(from,\s*"confirmed"\)/,
     "le chemin interne s'appuyait déjà sur la machine : ne pas le perdre"
   );
 });

@@ -258,9 +258,63 @@ test("câblage : la reprise n'écrit ni grand livre ni registre des rappels, et 
   assert.doesNotMatch(src, /ledgerService|LedgerEntry|TxWalletBalance|claimEvent|provider_webhook_events\b.*insert/);
   assert.match(src, /settleExternalTransaction\(payload\)/);
   assert.match(src, /submitExternalExecution\(\{/);
-  assert.match(src, /withCronLock\(JOB_NAME/);
+  assert.match(src, /withCronLock\(\s*JOB_NAME/);
 
   const server = fs.readFileSync(path.join(__dirname, "../../src/server.js"), "utf8");
   assert.match(server, /monerailsSyncWorker = startMonerailsSyncWorker\(\);/);
   assert.match(server, /monerailsSyncWorker\?\.stop\?\.\(\);/);
+});
+
+/* ── Envois interrompus et file complète (2026-12-24) ─────────────────────── */
+
+test("un arrêt en plein envoi est repris : relecture d'abord, même clé ensuite", async () => {
+  const interrupted = payoutTx({
+    providerStatus: "PROVIDER_SUBMITTING",
+    metadata: { execution: { inFlight: true, startedAt: new Date(T0).toISOString() } },
+  });
+  assert.equal(classifyCandidate(interrupted, T0 + HOUR).reason, "uncertain");
+
+  const paid = fakeDeps({ txs: [interrupted], retrieval: found("succeeded", "completed") });
+  await syncMonerailsOnce({ deps: paid.deps });
+  assert.equal(paid.calls.settle.length, 1);
+  assert.equal(paid.calls.execute.length, 0, "l'ordre existe : on ne renvoie pas");
+
+  const never = fakeDeps({ txs: [interrupted], retrieval: notFound });
+  await syncMonerailsOnce({ deps: never.deps });
+  assert.equal(never.calls.execute.length, 1);
+});
+
+test("un versement prêt mais jamais lancé part après la grâce, un dépôt jamais", () => {
+  const claimed = payoutTx({ providerStatus: "CLAIMED_BY_RECIPIENT", claimedByRecipientAt: new Date(T0), metadata: {} });
+  assert.equal(classifyCandidate(claimed, T0).submittedAt, T0);
+
+  const approved = payoutTx({
+    status: "pending",
+    providerStatus: "FUNDS_RESERVED",
+    createdAt: new Date(T0 - 48 * HOUR),
+    metadata: { review: { decision: "approved", decidedAt: new Date(T0).toISOString() } },
+  });
+  const candidate = classifyCandidate(approved, T0);
+  assert.equal(candidate.submittedAt, T0, "la grâce court depuis l'approbation");
+  assert.equal(decideSyncAction({ tx: approved, candidate, retrieval: notFound, now: T0 + MIN }).action, ACTIONS.WAIT);
+  assert.equal(decideSyncAction({ tx: approved, candidate, retrieval: notFound, now: T0 + 11 * MIN }).action, ACTIONS.RESUBMIT);
+
+  assert.equal(classifyCandidate(payoutTx({ status: "pending_review", providerStatus: "FUNDS_RESERVED", metadata: {} }), T0), null);
+  assert.equal(
+    classifyCandidate(payoutTx({ flow: "MOBILEMONEY_COLLECTION_TO_PAYNOVAL", providerStatus: "FUNDS_RESERVED", metadata: {} }), T0),
+    null
+  );
+});
+
+test("les ordres au-delà de la première page sont relus aussi", async () => {
+  const all = Array.from({ length: 5 }, (_, i) => payoutTx({ _id: `t${i}`, reference: `PNV-${i}` }));
+  const { deps, calls } = fakeDeps({ txs: [], retrieval: found("succeeded", "completed") });
+  deps.findCandidates = async (limit, afterId) => {
+    const from = afterId ? all.findIndex((t) => t._id === afterId) + 1 : 0;
+    return all.slice(from, from + limit);
+  };
+  const bilan = await syncMonerailsOnce({ deps, limit: 2 });
+
+  assert.equal(bilan.settled, 5);
+  assert.deepEqual(calls.settle.map((s) => s.transactionId), ["t0", "t1", "t2", "t3", "t4"]);
 });

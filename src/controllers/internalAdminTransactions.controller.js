@@ -138,18 +138,6 @@ async function listInternalAdminTransactions(req, res, next) {
       query.archived = { $ne: true };
     }
 
-    console.log(
-      "[TX-CORE][INTERNAL ADMIN TX][LIST] Requête reçue",
-      JSON.stringify({
-        originalUrl: req.originalUrl,
-        query: req.query,
-        mongoQuery: query,
-        dbName: Transaction.db?.name,
-        collection: Transaction.collection?.name,
-        modelName: Transaction.modelName,
-      })
-    );
-
     const total = await Transaction.countDocuments(query);
 
     const txs = await Transaction.find(query)
@@ -157,18 +145,6 @@ async function listInternalAdminTransactions(req, res, next) {
       .skip((safePage - 1) * safeLimit)
       .limit(safeLimit)
       .lean();
-
-    console.log(
-      "[TX-CORE][INTERNAL ADMIN TX][LIST] Résultat Mongo",
-      JSON.stringify({
-        total,
-        returned: txs.length,
-        page: safePage,
-        limit: safeLimit,
-        dbName: Transaction.db?.name,
-        collection: Transaction.collection?.name,
-      })
-    );
 
     const payload = {
       success: true,
@@ -263,40 +239,27 @@ async function getInternalAdminUserStats(req, res, next) {
         $facet: {
           byStatus: [{ $group: { _id: "$status", count: { $sum: 1 } } }],
 
+          /**
+           * PAR DEVISE (2026-12-24) : les montants étaient additionnés toutes
+           * devises confondues, 100 CAD et 60 000 F CFA donnaient « 60 100 ».
+           */
           volumes: [
             { $match: { status: { $in: SETTLED } } },
             {
               $group: {
-                _id: null,
+                _id: { $ifNull: ["$currencySource", "$currency", null] },
                 sent: { $sum: { $cond: [isOutgoing, amountExpr, 0] } },
                 received: { $sum: { $cond: [isOutgoing, 0, amountExpr] } },
                 fees: { $sum: { $cond: [isOutgoing, feeExpr, 0] } },
-              },
-            },
-          ],
-
-          usage: [
-            {
-              $match: {
-                status: { $in: SETTLED },
-                createdAt: { $gte: startOfMonth },
-              },
-            },
-            {
-              $group: {
-                _id: null,
-                monthly: { $sum: { $cond: [isOutgoing, amountExpr, 0] } },
+                monthly: {
+                  $sum: { $cond: [{ $and: [isOutgoing, { $gte: ["$createdAt", startOfMonth] }] }, amountExpr, 0] },
+                },
                 daily: {
-                  $sum: {
-                    $cond: [
-                      { $and: [isOutgoing, { $gte: ["$createdAt", startOfDay] }] },
-                      amountExpr,
-                      0,
-                    ],
-                  },
+                  $sum: { $cond: [{ $and: [isOutgoing, { $gte: ["$createdAt", startOfDay] }] }, amountExpr, 0] },
                 },
               },
             },
+            { $sort: { _id: 1 } },
           ],
 
           last: [
@@ -334,8 +297,12 @@ async function getInternalAdminUserStats(req, res, next) {
     const sumOf = (keys) =>
       keys.reduce((acc, key) => acc + (statusCounts[key] || 0), 0);
 
-    const volumes = facets?.volumes?.[0] || { sent: 0, received: 0, fees: 0 };
-    const usage = facets?.usage?.[0] || { daily: 0, monthly: 0 };
+    // `$sum` rend un Decimal128, que JSON écrit `{"$numberDecimal": …}` : illisible à l'écran.
+    const plain = (value) => Number(value?.toString?.() ?? 0);
+    const byCurrency = (facets?.volumes || []).map(({ _id, ...sums }) => ({
+      currency: _id,
+      ...Object.fromEntries(Object.entries(sums).map(([key, value]) => [key, plain(value)])),
+    }));
 
     return res.status(200).json({
       success: true,
@@ -347,17 +314,12 @@ async function getInternalAdminUserStats(req, res, next) {
           pending: sumOf(PENDING),
           byStatus: statusCounts,
         },
-        volumes: {
-          sent: volumes.sent || 0,
-          received: volumes.received || 0,
-          fees: volumes.fees || 0,
-        },
+        volumes: byCurrency.map(({ currency, sent, received, fees }) => ({ currency, sent, received, fees })),
         // Consommation à rapprocher de `User.limits` côté back-office. Le jour
         // et le mois sont calendaires (fuseau du serveur), pas glissants : c'est
         // ainsi que les plafonds sont lus par les clients.
         usage: {
-          daily: usage.daily || 0,
-          monthly: usage.monthly || 0,
+          byCurrency: byCurrency.map(({ currency, daily, monthly }) => ({ currency, daily, monthly })),
           dayStart: startOfDay,
           monthStart: startOfMonth,
         },
@@ -405,16 +367,6 @@ async function getInternalAdminTransactionById(req, res, next) {
 
     const cleanId = String(id).trim();
 
-    console.log(
-      "[TX-CORE][INTERNAL ADMIN TX][DETAIL] Requête reçue",
-      JSON.stringify({
-        originalUrl: req.originalUrl,
-        id: cleanId,
-        dbName: Transaction.db?.name,
-        collection: Transaction.collection?.name,
-      })
-    );
-
     let tx = null;
 
     if (isValidObjectId(cleanId)) {
@@ -432,14 +384,6 @@ async function getInternalAdminTransactionById(req, res, next) {
         ],
       }).lean();
     }
-
-    console.log(
-      "[TX-CORE][INTERNAL ADMIN TX][DETAIL] Résultat Mongo",
-      JSON.stringify({
-        found: !!tx,
-        txId: tx?._id || null,
-      })
-    );
 
     if (!tx) {
       throw createError(404, "Transaction introuvable");

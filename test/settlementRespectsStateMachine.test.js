@@ -56,16 +56,19 @@ test("les transitions légitimes du règlement restent permises", () => {
     [STATES.PENDING_CONFIRMATION, "processing"],
     [STATES.PENDING_CONFIRMATION, "confirmed"],
     [STATES.PENDING_CONFIRMATION, "failed"],
-    [STATES.PENDING_REVIEW, "confirmed"],
     [STATES.PROCESSING, "confirmed"],
     [STATES.PROCESSING, "failed"],
-    [STATES.RELAUNCH, "processing"],
     [STATES.RELAUNCH, "failed"],
   ];
 
   for (const [depuis, vers] of permises) {
     assert.ok(canTransition(depuis, vers), `${depuis} -> ${vers} doit rester possible`);
   }
+});
+
+test("un rappel ne règle pas une transaction en revue (2026-12-24)", () => {
+  assert.equal(canTransition(STATES.PENDING_REVIEW, "confirmed"), false);
+  assert.equal(canTransition(STATES.PENDING_REVIEW, "processing"), false);
 });
 
 /* -------------------------------------------------------------------------- */

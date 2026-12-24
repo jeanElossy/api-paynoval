@@ -72,6 +72,23 @@ const COMPLIANCE_ALERT_CODES = Object.freeze([
   "AML_RATE_LIMIT_1H",
   "AML_STRUCTURING",
   "AML_ML_BLOCK",
+  // 2026-12-24 : écrits par l'AML, absents d'ici — ces alertes étaient invisibles.
+  "LIMIT_PER_TRANSACTION",
+  "LIMIT_ROLLING_24H",
+  "LIMIT_ROLLING_30D",
+  "AML_RISK_BLOCK",
+  "AML_MANUAL_REVIEW",
+  "CURRENCY_NOT_ALLOWED",
+]);
+
+/** Phrases écrites avant que chaque alerte porte son code : les anciennes lignes restent lisibles. */
+const LEGACY_REASONS = Object.freeze([
+  ["PAYS À RISQUE", "RISKY_COUNTRY"],
+  ["VOLUME ÉLEVÉ 1H", "AML_RATE_LIMIT_1H"],
+  ["PATTERN STRUCTURING", "AML_STRUCTURING"],
+  ["DEVISE INTERDITE", "CURRENCY_NOT_ALLOWED"],
+  ["RISQUE BLOQUANT", "AML_RISK_BLOCK"],
+  ["REVUE MANUELLE", "AML_MANUAL_REVIEW"],
 ]);
 
 function texte(valeur) {
@@ -92,8 +109,8 @@ function entier(valeur, defaut, min, max) {
  */
 function codeConformite(entree) {
   const candidats = [
-    entree?.details?.code,
     entree?.details?.complianceCode,
+    entree?.details?.code,
     entree?.details?.sanctionsScreening?.reason,
     entree?.details?.blacklistHit?.code,
   ]
@@ -118,6 +135,9 @@ function codeConformite(entree) {
 
   if (trouve) return trouve;
 
+  const ancien = LEGACY_REASONS.find(([phrase]) => motif.includes(phrase));
+  if (ancien) return ancien[1];
+
   if (motif.includes("SANCTION")) return "SANCTIONS_SCREENING_BLOCKED";
   if (motif.includes("BLACKLIST")) return "BLACKLISTED";
   if (motif.includes("PEP")) return "PEP_SANCTIONED";
@@ -137,7 +157,8 @@ function statutRisque(code) {
     return "blocked";
   }
 
-  if (code === "COMPLIANCE_REVIEW_REQUIRED") return "review";
+  if (code === "AML_RISK_BLOCK") return "blocked";
+  if (code === "COMPLIANCE_REVIEW_REQUIRED" || code === "AML_MANUAL_REVIEW") return "review";
   return "alert";
 }
 
@@ -182,6 +203,9 @@ function projeter(entree, code) {
  * 500 lignes sans le dire.
  */
 const FENETRE_DEFAUT_JOURS = 90;
+
+/** Lignes de journal lues au plus pour une réponse. */
+const LECTURE_MAX = 20000;
 
 function fenetre(query) {
   const depuis = texte(query.from);
@@ -235,16 +259,42 @@ exports.listComplianceCases = async function listComplianceCases(req, res) {
   }
 
   try {
-    const entrees = await AMLLog.find({
+    /**
+     * Lu au fil de l'eau (2026-12-24) : 90 jours de journal étaient chargés en
+     * mémoire d'un coup, corps de requêtes compris. Seule la page demandée est
+     * gardée ; les compteurs portent sur toute la fenêtre. Au-delà du plafond de
+     * lecture, la réponse le dit (`truncated`) au lieu de paraître complète.
+     */
+    const entrees = AMLLog.find({
       flagged: true,
       createdAt: { $gte: bornes.debut, $lte: bornes.fin },
     })
       .sort({ createdAt: -1 })
-      .lean();
+      .limit(LECTURE_MAX + 1)
+      .lean()
+      .cursor();
 
-    const dossiers = [];
+    const debutPage = (page - 1) * limit;
+    const paged = [];
+    const stats = {
+      total: 0,
+      review: 0,
+      blocked: 0,
+      sanctions: 0,
+      blacklist: 0,
+      riskyCountry: 0,
+      aml: 0,
+    };
+    let lues = 0;
+    let truncated = false;
 
-    for (const entree of entrees) {
+    for await (const entree of entrees) {
+      lues += 1;
+      if (lues > LECTURE_MAX) {
+        truncated = true;
+        break;
+      }
+
       const code = codeConformite(entree);
       if (!code) continue;
 
@@ -270,51 +320,25 @@ exports.listComplianceCases = async function listComplianceCases(req, res) {
         if (!champs.includes(recherche)) continue;
       }
 
-      dossiers.push(projete);
-    }
+      if (stats.total >= debutPage && paged.length < limit) paged.push(projete);
+      stats.total += 1;
 
-    const stats = {
-      total: dossiers.length,
-      review: 0,
-      blocked: 0,
-      sanctions: 0,
-      blacklist: 0,
-      riskyCountry: 0,
-      aml: 0,
-    };
-
-    for (const dossier of dossiers) {
-      const code = dossier.complianceCode;
-
-      if (code === "COMPLIANCE_REVIEW_REQUIRED") stats.review += 1;
-
-      if (code === "SANCTIONS_SCREENING_BLOCKED" || code === "PEP_SANCTIONED") {
-        stats.sanctions += 1;
-        stats.blocked += 1;
-      }
-
-      if (code.startsWith("BLACKLISTED")) {
-        stats.blacklist += 1;
-        stats.blocked += 1;
-      }
-
-      if (code === "RISKY_COUNTRY") {
-        stats.riskyCountry += 1;
-        stats.blocked += 1;
-      }
-
+      const statut = projete.complianceRiskStatus;
+      if (statut === "review") stats.review += 1;
+      if (statut === "blocked" || code === "RISKY_COUNTRY") stats.blocked += 1;
+      if (code === "SANCTIONS_SCREENING_BLOCKED" || code === "PEP_SANCTIONED") stats.sanctions += 1;
+      if (code.startsWith("BLACKLISTED")) stats.blacklist += 1;
+      if (code === "RISKY_COUNTRY") stats.riskyCountry += 1;
       if (code.startsWith("AML_")) stats.aml += 1;
     }
-
-    const debut = (page - 1) * limit;
-    const paged = dossiers.slice(debut, debut + limit);
 
     return res.status(200).json({
       success: true,
       source: "tx-core-amllog",
       data: paged,
       items: paged,
-      total: dossiers.length,
+      total: stats.total,
+      truncated,
       page,
       limit,
       stats,

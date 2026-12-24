@@ -53,7 +53,7 @@
 
 const axios = require("axios");
 const crypto = require("crypto");
-const { screenWithSumsubTransactionMonitoring } = require("./sumsubTransactionScreening");
+const { screenWithSumsubTransactionMonitoring, screenGuestPayerWithSumsub } = require("./sumsubTransactionScreening");
 
 /**
  * Chargement DIRECT, sans `try/catch`. La version du bord se repliait en
@@ -171,6 +171,13 @@ function normalizeCountry(value) {
     "cote d ivoire": "CI",
     "cote divoire": "CI",
     "ivory coast": "CI",
+    benin: "BJ",
+    togo: "TG",
+    niger: "NE",
+    "guinee bissau": "GW",
+    "guinee-bissau": "GW",
+    "guinea bissau": "GW",
+    "guinea-bissau": "GW",
     france: "FR",
     canada: "CA",
     belgique: "BE",
@@ -324,6 +331,9 @@ function getRecipientNames(body = {}, names = []) {
     recipientInfo.accountHolderName,
     recipientInfo.holder,
     recipientInfo.summary,
+    body.beneficiary?.name,
+    body.beneficiary?.cardHolder,
+    body.interacRecipient?.name,
   ]);
 }
 
@@ -680,12 +690,6 @@ function getSumsubBaseUrl() {
 
 function getSumsubApplicantIds(input = {}) {
   const user = input.user || {};
-  const body = input.body || {};
-  const recipientInfo =
-    body.recipientInfo && typeof body.recipientInfo === "object"
-      ? body.recipientInfo
-      : {};
-
   const senderApplicantId = safeString(
     user.sumsubApplicantId ||
       user.sumsub?.applicantId ||
@@ -693,12 +697,10 @@ function getSumsubApplicantIds(input = {}) {
       user.profile?.sumsubApplicantId
   );
 
-  const recipientApplicantId = safeString(
-    body.recipientSumsubApplicantId ||
-      body.receiverSumsubApplicantId ||
-      recipientInfo.sumsubApplicantId ||
-      recipientInfo.applicantId
-  );
+  // Le dossier du destinataire ne se lit JAMAIS dans la requête (2026-12-24) :
+  // l'expéditeur pouvait citer le dossier validé de quelqu'un d'autre.
+  const recipient = input.recipientUser || {};
+  const recipientApplicantId = safeString(recipient.sumsubApplicantId || recipient.sumsub?.applicantId);
 
   return {
     senderApplicantId,
@@ -1249,6 +1251,9 @@ async function runProviderScreening(queries, input) {
      * transactions de Sumsub, synchrone). L'ancien `callSumsubAml` relançait le
      * seul contrôle de l'expéditeur et rendait toujours « propre ».
      */
+    if (input.guest === true) {
+      return screenGuestPayerWithSumsub({ input, request: sumsubRequest });
+    }
     const { senderApplicantId } = getSumsubApplicantIds(input);
     return screenWithSumsubTransactionMonitoring({
       queries,

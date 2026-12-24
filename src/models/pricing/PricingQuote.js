@@ -172,6 +172,12 @@ const PricingQuoteSchema = new mongoose.Schema(
           default: 0,
         },
 
+        // Montant de trésorerie et SA devise : sans ces champs déclarés, le
+        // schéma strict les écartait, et la devise redevenait « CAD ».
+        treasuryCurrency: { type: String, default: null, uppercase: true },
+        amountInTreasuryCurrency: { type: Number, default: null },
+        conversionRateToTreasury: { type: Number, default: null },
+
         adminCurrency: {
           type: String,
           default: "CAD",
@@ -180,12 +186,12 @@ const PricingQuoteSchema = new mongoose.Schema(
 
         amountCAD: {
           type: Number,
-          default: 0,
+          default: null,
         },
 
         conversionRateToCAD: {
           type: Number,
-          default: 0,
+          default: null,
         },
 
         calculatedAt: {
@@ -242,6 +248,12 @@ const PricingQuoteSchema = new mongoose.Schema(
           default: 0,
         },
 
+        // Montant de trésorerie et SA devise : sans ces champs déclarés, le
+        // schéma strict les écartait, et la devise redevenait « CAD ».
+        treasuryCurrency: { type: String, default: null, uppercase: true },
+        amountInTreasuryCurrency: { type: Number, default: null },
+        conversionRateToTreasury: { type: Number, default: null },
+
         adminCurrency: {
           type: String,
           default: "CAD",
@@ -250,12 +262,12 @@ const PricingQuoteSchema = new mongoose.Schema(
 
         amountCAD: {
           type: Number,
-          default: 0,
+          default: null,
         },
 
         conversionRateToCAD: {
           type: Number,
-          default: 0,
+          default: null,
         },
 
         calculatedAt: {

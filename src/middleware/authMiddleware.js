@@ -63,7 +63,12 @@ let JWT_AUDIENCES = parseAudiences();
 
 // Defaults in DEV to avoid crash, but remain permissive
 if (!isProd) {
-  if (!JWT_SECRET) JWT_SECRET = "dev-secret-change-me";
+  // Clé tirée au sort, et non plus une constante publiée dans le code : hors
+  // production mais joignable, elle laissait fabriquer un jeton valide.
+  if (!JWT_SECRET) {
+    JWT_SECRET = require("crypto").randomBytes(32).toString("hex");
+    console.warn("[auth] JWT_SECRET absent — CONSÉQUENCE : les jetons du backend seront tous refusés.");
+  }
   if (!JWT_ISSUER) JWT_ISSUER = "";
   if (!JWT_AUDIENCES.length) JWT_AUDIENCES = [];
 }

@@ -225,7 +225,7 @@ const MOTIFS_ECRITURE_SOLDE = [
 
 /** Une référence au grand livre, sous l'une quelconque de ses formes. */
 const MOTIF_GRAND_LIVRE =
-  /(postDoubleEntry|postInternalPaymentEntries|postCagnotte\w+Entries|postReferralLedgerEntries|createLedgerEntry|LedgerEntry)/;
+  /(postDoubleEntry|postCagnotte\w+Entries|postReferralLedgerEntries|createLedgerEntry|LedgerEntry)/;
 
 /**
  * Exemptés : ce sont les DÉFINITIONS de la primitive d'écriture de solde. Leur
@@ -283,14 +283,6 @@ test("les écritures directes de solde restent cantonnées aux chemins connus", 
     "src/models/TxWalletBalance.js",
 
     // Vérifiés le 2026-09-03 : chacun écrit le grand livre.
-    //   `postInternalPaymentEntries` (ledgerService).
-    //   La compensation manuelle du bloc `catch`, qui recréditait le solde SANS
-    //   contre-écriture, a été RETIRÉE le même jour (l:695). Le mode dégradé
-    //   (`canShareSession() === false`) est désormais refusé en 503 AVANT tout
-    //   mouvement, et un argent déplacé hors transaction est signalé par le
-    //   marqueur `MONEY_MOVED_WITHOUT_TRANSACTION` (l:715) — jamais rattrapé.
-    //   Verrouillé par `test/internalPaymentsAtomicOnly.test.js`.
-    "src/controllers/internalPaymentsController.js",
     // 5 références au grand livre ; ajustements admin avec contre-écriture.
     "src/services/adminAdjustmentExecutionService.js",
     // 10 références au grand livre ; transferts de parrainage.

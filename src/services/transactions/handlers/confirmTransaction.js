@@ -3,6 +3,7 @@
 
 const { treasurySystemTypeForMode } = require("../../treasuryRegistry");
 const createError = require("http-errors");
+const logger = require("../../../utils/logger");
 const { isReferralEligibleMode } = require("../../../utils/accountMode");
 const { getTxMetrics } = require("../../txMetrics");
 
@@ -24,9 +25,14 @@ const {
   toFloat,
   round2,
   verifySecurityAnswerHash,
-  MAX_CONFIRM_ATTEMPTS,
   LOCK_MINUTES,
 } = require("../shared/helpers");
+const {
+  BLOCKS,
+  MAX_TOTAL_ATTEMPTS,
+  planAttempt,
+  reserveAttemptUpdate,
+} = require("../shared/confirmAttempts");
 
 const {
   normalizeCurrency,
@@ -127,15 +133,6 @@ function isInboundExternalCollection(tx) {
   return INBOUND_EXTERNAL_FLOWS.has(String(tx?.flow || ""));
 }
 
-function buildReferralSyncError(err) {
-  return {
-    ok: false,
-    skipped: true,
-    reason: "REFERRAL_SYNC_EXCEPTION",
-    error: err?.message || "Referral sync failed",
-  };
-}
-
 function resolveFeesTreasuryMeta(tx) {
   // En simulation, la trésorerie fictive, toujours : l'environnement de simulation
   // n'a aucune trésorerie réelle, et un identifiant stocké n'y fait pas foi.
@@ -217,7 +214,7 @@ function normalizeStatus(status) {
 // Depuis le 2026-11-04, plus aucun payout ne se confirme par cette route (voir
 // `assertConfirmable`) : la constante reste la liste de référence des états
 // d'où un payout peut avancer, épinglée sur la machine à états par les tests.
-const PAYOUT_CONFIRMABLE_DEPUIS = Object.freeze(["pending", "pending_review"]);
+const PAYOUT_CONFIRMABLE_DEPUIS = Object.freeze(["pending"]);
 
 function assertCorridorLockIsValid(tx) {
   const lock = getCorridorLock(tx);
@@ -520,7 +517,19 @@ function loadConfirmTarget(transactionId, sessOpts) {
  * transaction sur l'état lu sous session — c'est cette seconde exécution qui
  * fait autorité.
  */
-function assertConfirmable({ req, tx, now }) {
+function assertConfirmable({ req, tx, now, attempt = null }) {
+  /**
+   * L'IDENTITÉ D'ABORD (2026-12-24) : un tiers apprenait l'état d'une
+   * transaction (annulée, expirée, bloquée) avant d'être refusé.
+   */
+  if (isInternalTransfer(tx) && String(tx.receiver) !== getAuthedUserId(req)) {
+    throw createError(
+      403,
+      "Vous n’êtes pas le destinataire de cette transaction",
+      { code: "NOT_TRANSACTION_RECIPIENT" }
+    );
+  }
+
   if (isAlreadyAutoCancelledOrFinal(tx)) {
     throw createError(
       410,
@@ -537,17 +546,7 @@ function assertConfirmable({ req, tx, now }) {
     );
   }
 
-  if (tx.lockedUntil && tx.lockedUntil > now) {
-    // Fin du blocage transmise À PART (2026-12-22) : l'app l'affiche dans sa
-    // langue et à son heure locale ; le texte français reste pour le journal.
-    throw createError(
-      423,
-      `Transaction bloquée, réessayez après ${tx.lockedUntil.toLocaleTimeString(
-        "fr-FR"
-      )}`,
-      { code: "TRANSACTION_LOCKED", lockedUntil: tx.lockedUntil }
-    );
-  }
+  if (!attempt) assertAttemptAllowed(tx, now);
 
   if (isInboundExternalCollection(tx)) {
     throw createError(
@@ -557,28 +556,24 @@ function assertConfirmable({ req, tx, now }) {
   }
 
   if (isInternalTransfer(tx)) {
-    assertTransition(tx.status, "confirmed");
     /**
-     * ⚠️ MESURE POSÉE APRÈS LA GARDE, JAMAIS AVANT.
-     *
-     * `assertTransition` LÈVE sur une transition interdite. Compter avant elle
-     * enregistrerait des issues qui n'ont jamais eu lieu — une série de
-     * supervision qui raconte des transitions refusées est pire qu'une série
-     * vide, parce qu'elle a l'air d'une mesure.
-     *
-     * `observeTransactionDoc` ne lève jamais et retombe sur un objet inerte tant
-     * que le registre n'est pas posé.
+     * EN REVUE (2026-12-24) : tant que l'équipe n'a pas décidé, personne ne
+     * reçoit l'argent. Message neutre : ni « revue », ni motif — le
+     * destinataire n'a pas à savoir que l'expéditeur est examiné.
      */
-    getTxMetrics().observeTransactionDoc(tx, "confirmed");
-
-
-    if (String(tx.receiver) !== getAuthedUserId(req)) {
+    if (normalizeStatus(tx.status) === "pending_review") {
       throw createError(
-        403,
-        "Vous n’êtes pas le destinataire de cette transaction",
-        { code: "NOT_TRANSACTION_RECIPIENT" }
+        409,
+        "Ce transfert n’est pas encore disponible. Vous serez prévenu dès qu’il le sera.",
+        { code: "TRANSACTION_NOT_READY" }
       );
     }
+
+    // Bloquée dont le délai est passé : elle repasse par `pending` (l'essai la
+    // rouvre), jamais de `locked` à `confirmed`.
+    const from = normalizeStatus(tx.status) === "locked" ? "pending" : tx.status;
+    if (from !== tx.status) assertTransition(tx.status, "pending");
+    assertTransition(from, "confirmed");
   } else if (isOutboundExternalPayout(tx)) {
     /**
      * ⚠️ FERMÉ AU 2026-11-04. L'EXPÉDITEUR confirmait ici son propre transfert
@@ -649,71 +644,96 @@ function securityAnswerMatches(tx, provided) {
  * l'a produite. Stripe, PayPal et Wise procèdent tous ainsi — les compteurs
  * de tentatives et les verrous sont écrits hors du périmètre transactionnel.
  *
- * L'incrément est de surcroît ATOMIQUE (`$inc`), là où l'ancien
- * lecture-modification-écriture perdait des incréments quand plusieurs
- * tentatives arrivaient en parallèle — exactement le scénario d'une attaque.
+ * Depuis le 2026-12-24, l'essai est de surcroît compté AVANT la comparaison,
+ * par une mise à jour conditionnelle : `shared/confirmAttempts.js`.
  */
-async function registerFailedAttempt({ transactionId, now }) {
-  const updated = await Transaction.findOneAndUpdate(
-    { _id: transactionId },
-    { $inc: { attemptCount: 1 }, $set: { lastAttemptAt: now } },
-    { returnDocument: "after" }
-  );
+async function reserveAttempt({ tx, now }) {
+  const plan = planAttempt(tx, now);
+  const { filter, update } = reserveAttemptUpdate(tx, plan, now);
+  const reserved = await Transaction.findOneAndUpdate(filter, update, { returnDocument: "after" });
 
-  const attemptCount = Number(updated?.attemptCount || 0);
-
-  if (attemptCount < MAX_CONFIRM_ATTEMPTS) {
-    throw createError(
-      401,
-      `Réponse incorrecte. Il vous reste ${
-        MAX_CONFIRM_ATTEMPTS - attemptCount
-      } essai(s).`,
-      // `code` : une mauvaise réponse se distingue d'une session expirée (pas de
-      // rafraîchissement + rejeu qui brûlerait un second essai). `attemptsLeft`
-      // (2026-12-22) : le NOMBRE d'essais restants, à part — il n'existait que
-      // dans ce texte français, qu'un client anglophone lisait tel quel.
-      { code: "SECURITY_ANSWER_INVALID", attemptsLeft: MAX_CONFIRM_ATTEMPTS - attemptCount }
-    );
+  if (!reserved) {
+    throw createError(409, "Une confirmation est déjà en cours. Réessayez dans un instant.", {
+      code: "CONFIRMATION_IN_PROGRESS",
+    });
   }
 
-  /**
-   * `status: { $ne: "locked" }` rend la pose du verrou idempotente : si
-   * plusieurs tentatives franchissent le seuil en même temps, une seule pose
-   * le verrou et une seule notification part.
-   */
+  return plan;
+}
+
+/** Bloqué, ou plus aucun essai : refus AVANT toute vérification. */
+function assertAttemptAllowed(tx, now) {
+  const plan = planAttempt(tx, now);
+  if (!plan.blocked) return;
+
+  if (plan.blocked === BLOCKS.EXHAUSTED) throw attemptsExhausted();
+
+  // Fin du blocage transmise À PART (2026-12-22) : l'app l'affiche dans sa
+  // langue et à son heure locale ; le texte français reste pour le journal.
+  throw createError(
+    423,
+    `Transaction bloquée, réessayez après ${plan.lockedUntil.toLocaleTimeString("fr-FR")}`,
+    { code: "TRANSACTION_LOCKED", lockedUntil: plan.lockedUntil, attemptsLeft: 0 }
+  );
+}
+
+function attemptsExhausted() {
+  return createError(
+    423,
+    "Trop de réponses incorrectes : ce virement ne peut plus être confirmé. L’expéditeur peut l’annuler et le refaire.",
+    { code: "TRANSACTION_ATTEMPTS_EXHAUSTED", lockedUntil: null, attemptsLeft: 0 }
+  );
+}
+
+/** L'essai réservé était mauvais : le dire, et bloquer si la série est finie. */
+async function rejectAttempt({ transactionId, plan }) {
+  if (plan.attemptsLeft > 0) {
+    throw createError(401, `Réponse incorrecte. Il vous reste ${plan.attemptsLeft} essai(s).`, {
+      // `code` : une mauvaise réponse se distingue d'une session expirée (pas de
+      // rafraîchissement + rejeu qui brûlerait un second essai).
+      code: "SECURITY_ANSWER_INVALID",
+      attemptsLeft: plan.attemptsLeft,
+    });
+  }
+
+  // `attemptCount` dans le filtre : une seule requête pose le blocage et prévient.
   const locked = await Transaction.findOneAndUpdate(
-    { _id: transactionId, status: { $ne: "locked" } },
-    {
-      $set: {
-        lockedUntil: new Date(now.getTime() + LOCK_MINUTES * 60 * 1000),
-        status: "locked",
-        providerStatus: "LOCKED_TOO_MANY_ATTEMPTS",
-      },
-    },
+    { _id: transactionId, status: "pending", attemptCount: plan.next },
+    { $set: { status: "locked", providerStatus: "LOCKED_TOO_MANY_ATTEMPTS" } },
     { returnDocument: "after" }
   );
 
   if (locked) {
-    await notifyTransactionEvent(
-      locked,
-      "locked",
-      null,
-      locked.senderCurrencySymbol
-    );
+    await notifyTransactionEvent(locked, "locked", null, locked.senderCurrencySymbol, {
+      // Une notification par série : la seconde ne doit pas passer pour un doublon.
+      scope: `attempts-${plan.next}`,
+    });
   }
 
-  // Le verrou que CETTE tentative a posé (ou celui posé en même temps par une
-  // autre) : sa fin part à part, l'app la dit dans sa langue.
-  const lockedUntil = locked?.lockedUntil || new Date(now.getTime() + LOCK_MINUTES * 60 * 1000);
-  throw createError(
-    423,
-    `Réponse incorrecte. Transaction bloquée ${LOCK_MINUTES} min.`,
-    { code: "TRANSACTION_LOCKED", lockedUntil, attemptsLeft: 0 }
-  );
+  if (plan.next >= MAX_TOTAL_ATTEMPTS) throw attemptsExhausted();
+
+  throw createError(423, `Réponse incorrecte. Transaction bloquée ${LOCK_MINUTES} min.`, {
+    code: "TRANSACTION_LOCKED",
+    lockedUntil: plan.lockedUntil,
+    attemptsLeft: 0,
+  });
+}
+
+/** Bonne réponse, mais le virement n'a pas abouti pour une autre raison : l'essai est rendu. */
+async function giveBackAttempt({ transactionId, plan }) {
+  try {
+    await Transaction.updateOne(
+      { _id: transactionId, status: "pending", attemptCount: plan.next },
+      { $set: { attemptCount: plan.used, lockedUntil: null } }
+    );
+  } catch (err) {
+    logger.warn("[confirm] essai non rendu", { transactionId: String(transactionId), message: err?.message });
+  }
 }
 
 async function confirmController(req, res, next) {
   const session = await startTxSession();
+  let acceptedAttempt = null;
 
   try {
     const { transactionId, securityAnswer, securityCode } = req.body || {};
@@ -738,7 +758,7 @@ async function confirmController(req, res, next) {
      *
      * Hors transaction parce que le seul effet de bord possible ici est
      * l'enregistrement d'un échec, et qu'il doit précisément SURVIVRE à
-     * l'annulation (voir `registerFailedAttempt`).
+     * l'annulation (voir `reserveAttempt`).
      */
     const preview = await loadConfirmTarget(transactionId, null);
 
@@ -754,9 +774,13 @@ async function confirmController(req, res, next) {
 
     assertConfirmable({ req, tx: preview, now });
 
+    // L'essai est RÉSERVÉ avant d'être jugé (`shared/confirmAttempts.js`).
+    const attempt = await reserveAttempt({ tx: preview, now });
+
     if (!securityAnswerMatches(preview, provided)) {
-      await registerFailedAttempt({ transactionId: preview._id, now });
+      await rejectAttempt({ transactionId: preview._id, plan: attempt });
     }
+    acceptedAttempt = { transactionId: preview._id, plan: attempt };
 
     /**
      * ════════════════════════════════════════════════════════════════════
@@ -777,7 +801,8 @@ async function confirmController(req, res, next) {
         throw createError(404, "Transaction introuvable");
       }
 
-      assertConfirmable({ req, tx, now });
+      // `attempt` : cette requête détient l'essai, son propre délai ne la bloque pas.
+      assertConfirmable({ req, tx, now, attempt });
 
       /**
        * Revérification de la réponse de sécurité sur l'état lu sous session :
@@ -954,10 +979,9 @@ async function confirmController(req, res, next) {
          * levait donc une ReferenceError AVANT même l'appel, aussitôt avalée
          * par le `catch` ci-dessous et transformée en un champ `referralSync`
          * d'apparence anodine dans la réponse. Résultat : plus aucun événement
-         * de parrainage n'était mis en file, et rien ne le signalait.
+         * de parrainage n'était mis en file, et rien ne le signalait. L'échec se
+         * dit désormais dans le journal, plus dans la réponse au client.
          */
-        let referralSync = null;
-
         try {
           /**
            * ══════════════════════════════════════════════════════════════════
@@ -989,9 +1013,7 @@ async function confirmController(req, res, next) {
 
           // Pas de parrainage en simulation : une prime serait payée en argent
           // réel (`utils/accountMode.isReferralEligibleMode`).
-          if (!isReferralEligibleMode(tx?.mode)) {
-            referralSync = { enqueued: false, reason: "SANDBOX_NO_REFERRAL" };
-          } else if (refereeId) {
+          if (refereeId && isReferralEligibleMode(tx?.mode)) {
             await publishDomainEvent(
               {
                 name: "referral.activity.confirmed.v1",
@@ -1014,10 +1036,6 @@ async function confirmController(req, res, next) {
               },
               sess
             );
-
-            referralSync = { enqueued: true, transport: "event-bus" };
-          } else {
-            referralSync = { enqueued: false, reason: "MISSING_IDENTIFIERS" };
           }
         } catch (refErr) {
           /**
@@ -1029,7 +1047,11 @@ async function confirmController(req, res, next) {
            */
           if (isTransactionLevelError(refErr)) throw refErr;
 
-          referralSync = buildReferralSyncError(refErr);
+          logger.error?.("[TX-CORE][CONFIRM] parrainage non mis en file", {
+            transactionId: String(tx._id),
+            message: refErr?.message,
+            consequence: "la prime éventuelle de ce transfert ne sera pas calculée",
+          });
         }
 
         return {
@@ -1043,17 +1065,9 @@ async function confirmController(req, res, next) {
             providerStatus: tx.providerStatus,
             credited: targetAmount,
             currencyCredited: targetCurrency,
-            pricingSnapshot: tx.pricingSnapshot || null,
-            treasuryRevenue: tx.treasuryRevenue || null,
             fundsCaptured: !!tx.fundsCaptured,
             beneficiaryCredited: !!tx.beneficiaryCredited,
-            treasuryRevenueCredited: !!tx.treasuryRevenueCredited,
-            treasuryUserId: tx.treasuryUserId || null,
-            treasurySystemType: tx.treasurySystemType || null,
-            treasuryLabel: tx.treasuryLabel || null,
             autoCancelAt: tx.autoCancelAt || null,
-            corridorLock,
-            referralSync,
           },
         };
       }
@@ -1077,19 +1091,25 @@ async function confirmController(req, res, next) {
           providerStatus: tx.providerStatus,
           fundsCaptured: !!tx.fundsCaptured,
           beneficiaryCredited: !!tx.beneficiaryCredited,
-          treasuryRevenueCredited: !!tx.treasuryRevenueCredited,
           autoCancelAt: tx.autoCancelAt || null,
-          corridorLock,
           message:
             "Transaction confirmée côté utilisateur et en attente du provider.",
         },
       };
     });
 
+    /**
+     * MESURE APRÈS LE COMMIT, UNE FOIS (2026-12-24). Elle vivait dans
+     * `assertConfirmable`, exécutée deux fois et AVANT la réponse de sécurité :
+     * une mauvaise réponse comptait une confirmation, une bonne en comptait deux.
+     */
+    getTxMetrics().observeTransactionDoc(preview, "confirmed");
+
     /** PHASE 3 — la réponse, une seule fois, après le commit. */
     return res.status(outcome.statusCode).json(outcome.body);
   } catch (err) {
     await safeAbort(session);
+    if (acceptedAttempt) await giveBackAttempt(acceptedAttempt);
     next(err);
   } finally {
     await safeEndSession(session);

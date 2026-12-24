@@ -46,6 +46,7 @@ const {
   TREASURY_SYSTEM_TYPES,
   creditSystemWallet,
   debitSystemWallet,
+  reverseTreasuryRevenue,
 } = require("../../../services/ledgerService");
 
 const {
@@ -406,6 +407,7 @@ function getRuntime() {
     createLedgerEntry,
     creditSystemWallet,
     debitSystemWallet,
+    reverseTreasuryRevenue,
 
     resolveTreasuryFromSystemType,
     getTreasuryUserIdBySystemType,
@@ -596,6 +598,7 @@ Object.defineProperties(runtime, {
   createLedgerEntry: { get: () => createLedgerEntry },
   creditSystemWallet: { get: () => creditSystemWallet },
   debitSystemWallet: { get: () => debitSystemWallet },
+  reverseTreasuryRevenue: { get: () => reverseTreasuryRevenue },
 
   resolveTreasuryFromSystemType: {
     get: () => resolveTreasuryFromSystemType,

@@ -167,12 +167,77 @@ function safeEndSession(session) {
  * Corollaire assume : l'etape 2 n'est jamais rejouee automatiquement. Un rejeu,
  * ici, voudrait dire payer deux fois.
  */
-async function submitExternalExecution({ req, transactionId }) {
+
+/** États d'où un ordre peut partir chez le prestataire. */
+const SUBMITTABLE_STATUSES = Object.freeze(["pending", "processing"]);
+
+/** Un envoi « en cours » plus vieux que ceci appartient à un processus mort. */
+const SUBMISSION_LEASE_MS = 10 * 60 * 1000;
+
+/**
+ * Le filtre de PRISE de l'envoi. Pur.
+ *
+ * Un premier envoi n'est possible que si aucun envoi n'est en cours. Une
+ * REPRISE (`resume`, réservée à la relecture Monerails) peut aussi reprendre un
+ * envoi abandonné : elle rejoue avec la même clé d'idempotence.
+ */
+function submissionClaimFilter({ tx, resume = false, now = Date.now() }) {
+  const free = { "metadata.execution.inFlight": { $ne: true } };
+  const abandoned = {
+    "metadata.execution.inFlight": true,
+    "metadata.execution.startedAt": { $lte: new Date(now - SUBMISSION_LEASE_MS).toISOString() },
+  };
+
+  return {
+    _id: tx._id,
+    status: tx.status,
+    fundsCaptured: { $ne: true },
+    beneficiaryCredited: { $ne: true },
+    reserveReleased: { $ne: true },
+    ...(resume ? { $or: [free, abandoned] } : free),
+  };
+}
+
+/**
+ * LE VERROU AVANT L'APPEL (2026-12-24). L'ordre partait pendant que la
+ * transaction était encore `pending` : l'expéditeur pouvait l'annuler au même
+ * instant, sa réserve lui revenait et le prestataire payait quand même. Et rien
+ * n'empêchait deux envois simultanés.
+ *
+ * Ici, UNE mise à jour conditionnelle passe la transaction à `processing`
+ * (d'où l'annulation est interdite) et note l'envoi AVANT l'appel : si le
+ * processus meurt pendant l'appel, la relecture Monerails sait qu'un ordre est
+ * peut-être parti. Pratique de Stripe : l'intention est écrite avant l'effet.
+ */
+async function claimSubmission({ tx, resume, now = Date.now() }) {
+  const claimed = await Transaction.findOneAndUpdate(
+    submissionClaimFilter({ tx, resume, now }),
+    {
+      $set: {
+        status: "processing",
+        providerStatus: "PROVIDER_SUBMITTING",
+        "metadata.execution.inFlight": true,
+        "metadata.execution.startedAt": new Date(now).toISOString(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!claimed) {
+    throw createError(409, "Cette opération est déjà en cours de traitement.", {
+      code: "EXECUTION_ALREADY_CLAIMED",
+    });
+  }
+
+  return claimed;
+}
+
+async function submitExternalExecution({ req, transactionId, resume = false }) {
   /* 1. Lecture et verifications ------------------------------------------- */
 
-  const tx = await Transaction.findById(transactionId);
+  const current = await Transaction.findById(transactionId);
 
-  if (!tx) {
+  if (!current) {
     throw createError(404, "Transaction introuvable");
   }
 
@@ -188,7 +253,7 @@ async function submitExternalExecution({ req, transactionId }) {
    * Le mode est EXIGÉ avant tout appel : une transaction au mode illisible ne
    * part chez aucun prestataire (règle B.2).
    */
-  requireMode(tx.mode, `transaction ${String(tx._id)}`);
+  requireMode(current.mode, `transaction ${String(current._id)}`);
 
   /**
    * GARDE EN PROFONDEUR (2026-11-04) : un transfert vers un tiers qui attend
@@ -196,39 +261,150 @@ async function submitExternalExecution({ req, transactionId }) {
    * JAMAIS chez le prestataire, quel que soit l'appelant. Seul
    * `transferClaims/claimService.claim` lève cet état, sous verrou.
    */
-  if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM") {
+  if (current.providerStatus === "AWAITING_RECIPIENT_CLAIM") {
     throw createError(409, "Transfert en attente de la confirmation du destinataire.", {
       code: "AWAITING_RECIPIENT_CLAIM",
     });
   }
 
+  /**
+   * SEULS `pending` ET `processing` PARTENT (2026-12-24). Une transaction en
+   * revue anti-blanchiment partait quand même chez le prestataire : la revue
+   * arrivait après l'argent. Annulée, échouée, verrouillée : même refus.
+   */
+  if (!SUBMITTABLE_STATUSES.includes(String(current.status || ""))) {
+    throw createError(409, "Cette opération n'est pas dans un état qui permet son envoi.", {
+      code: "TRANSACTION_NOT_SUBMITTABLE",
+    });
+  }
+
   const resolved = resolveExecutor({
-    flow: tx.flow,
-    provider: tx.provider,
+    flow: current.flow,
+    provider: current.provider,
   });
 
   if (!resolved || typeof resolved.execute !== "function") {
-    throw createError(400, `Aucun executor trouve pour le flow ${tx.flow}`);
+    throw createError(400, `Aucun executor trouve pour le flow ${current.flow}`);
   }
 
-  if (!tx.provider && resolved.provider) {
-    tx.provider = resolved.provider;
+  const claimed = await claimSubmission({ tx: current, resume });
+
+  if (!claimed.provider && resolved.provider) {
+    claimed.provider = resolved.provider;
   }
 
   /* 2. Appel prestataire — HORS TRANSACTION -------------------------------- */
 
-  const result = await resolved.execute({
-    req,
-    transaction: tx,
-  });
+  const result = await callProvider({ req, claimed, resolved });
 
   /* 3. Persistance du resultat — transaction courte ------------------------ */
 
-  tx.providerStatus =
-    result?.providerStatus || tx.providerStatus || "PROVIDER_SUBMITTED";
+  return persistOutcome({ claimed, resolved, result });
+}
 
-  tx.providerReference =
-    result?.providerReference || tx.providerReference || null;
+/**
+ * L'appel, et ce que vaut une erreur LEVÉE :
+ *   - avant l'envoi (`afterSend` absent) : rien n'est parti ⇒ refus, l'argent
+ *     est rendu tout de suite ;
+ *   - pendant l'envoi : issue INCERTAINE ⇒ l'argent reste réservé et la
+ *     relecture chez le prestataire tranche. Jamais un second envoi à l'aveugle.
+ * En simulation, aucun prestataire n'existe : une erreur est toujours un refus.
+ */
+async function callProvider({ req, claimed, resolved }) {
+  try {
+    return await resolved.execute({ req, transaction: claimed });
+  } catch (err) {
+    const uncertain = err?.afterSend === true && claimed.mode !== "sandbox";
+
+    runtime.logger?.error?.("[submitExternalExecution] envoi au prestataire interrompu", {
+      marqueur: uncertain ? "EXECUTION_UNCERTAIN" : "EXECUTION_NOT_SENT",
+      transactionId: String(claimed._id),
+      reference: claimed.reference || null,
+      provider: resolved.provider || claimed.provider || null,
+      message: err?.message || String(err),
+      consequence: uncertain
+        ? "issue inconnue : fonds gardés réservés jusqu'à la relecture chez le prestataire"
+        : "rien n'est parti : l'opération échoue et les fonds sont rendus",
+    });
+
+    return {
+      ok: uncertain,
+      uncertain,
+      providerStatus: uncertain ? "SUBMISSION_UNCERTAIN" : "FAILED",
+      errorCode: String(err?.code || (uncertain ? "PROVIDER_CALL_FAILED" : "PROVIDER_NOT_REACHED")),
+    };
+  }
+}
+
+/** Statuts qu'un rappel ou une reprise peut avoir posés pendant l'appel. */
+const STILL_SUBMITTING = Object.freeze(["pending", "processing"]);
+
+/**
+ * Écrit l'issue de l'appel sur la transaction RELUE sous session : un rappel du
+ * prestataire a pu la régler pendant l'appel, et son verdict prime.
+ */
+async function persistOutcome({ claimed, resolved, result }) {
+  const refusParLePrestataire = result?.ok === false;
+  const session = await startTxSession();
+
+  try {
+    const tx = await runInTransaction(session, async (activeSession) => {
+      const sessOpts = maybeSessionOpts(activeSession);
+      const fresh = await Transaction.findById(claimed._id).session(sessOpts.session || null);
+      if (!fresh) throw createError(404, "Transaction introuvable");
+
+      const failedByProvider = applyOutcome({ tx: fresh, resolved, result, refusParLePrestataire });
+
+      if (failedByProvider) {
+        await returnOutboundFundsOnFailure({ tx: fresh, session: activeSession });
+      }
+
+      await fresh.save(sessOpts);
+
+      if (failedByProvider) {
+        await notifyTransactionEvent(fresh, "failed", activeSession, resolveSourceCurrency(fresh));
+      }
+
+      return fresh;
+    });
+
+    return {
+      success: true,
+      transactionId: tx._id.toString(),
+      status: tx.status,
+      providerStatus: tx.providerStatus,
+      providerReference: tx.providerReference,
+      provider: tx.provider || resolved.provider || null,
+      // Déjà passée en liste blanche par l'exécuteur (`providers/nextAction`).
+      nextAction: result?.nextAction || null,
+    };
+  } finally {
+    safeEndSession(session);
+  }
+}
+
+/** Pose l'issue sur le document, sans rien écrire en base. Rend `true` si l'opération vient d'échouer. */
+function applyOutcome({ tx, resolved, result, refusParLePrestataire }) {
+  const settledMeanwhile = !STILL_SUBMITTING.includes(String(tx.status || ""));
+
+  if (!tx.provider && resolved.provider) tx.provider = resolved.provider;
+
+  tx.providerReference = tx.providerReference || result?.providerReference || null;
+
+  tx.metadata = {
+    ...(tx.metadata || {}),
+    execution: {
+      ...(tx.metadata?.execution || {}),
+      inFlight: false,
+      submittedAt: new Date().toISOString(),
+      resolvedProvider: resolved.provider || tx.provider || null,
+      providerResponse: sanitizeExecutionResult(result),
+    },
+  };
+
+  if (settledMeanwhile) return false;
+
+  tx.providerStatus = result?.providerStatus || "PROVIDER_SUBMITTED";
 
   /**
    * ═══════════════════════════════════════════════════════════════════════
@@ -256,104 +432,53 @@ async function submitExternalExecution({ req, transactionId }) {
    * autre forme.
    *
    * La transition passe par la machine à états plutôt que d'écrire `status`
-   * en direct : `pending → failed` et `pending_review → failed` sont
-   * déclarées, les autres ne le sont pas, et un refus sur une transaction
-   * déjà confirmée doit rester bruyant plutôt que silencieux.
+   * en direct : `processing → failed` est déclarée, et un refus sur un état
+   * qui ne l'admet pas doit rester bruyant plutôt que silencieux.
    */
-  const refusParLePrestataire = result?.ok === false;
+  if (!refusParLePrestataire) {
+    if (tx.status === "pending") tx.status = "processing";
+    return false;
+  }
 
-  if (refusParLePrestataire) {
-    tx.providerStatus = result?.providerStatus || "FAILED";
+  tx.providerStatus = result?.providerStatus || "FAILED";
+  // `failure.reason`, que l'application lit : `failureReason`, jamais déclaré au
+  // modèle, était jeté en silence à l'écriture (2026-12-24).
+  tx.failure = {
+    ...(tx.failure || {}),
+    failedAt: new Date(),
+    providerResult: "FAILED",
+    reason: result?.errorCode || "PROVIDER_REFUSED",
+  };
 
-    if (canTransition(tx.status, "failed")) {
-      tx.status = "failed";
-    } else {
-      runtime.logger?.error?.(
-        "[submitExternalExecution] refus prestataire sur un statut qui n'admet pas failed",
-        {
-          txId: String(tx._id),
-          reference: tx.reference || null,
-          statut: tx.status,
-          provider: resolved.provider || tx.provider || null,
-          errorCode: result?.errorCode || null,
-          consequence:
-            "le statut n'a PAS été changé : la transaction reste dans son état " +
-            "courant et doit être traitée à la main",
-        }
-      );
+  if (canTransition(tx.status, "failed")) {
+    /**
+     * REFUS À LA SOUMISSION : LES FONDS SONT RENDUS (2026-12-12), dans la même
+     * transaction Mongo que le statut (`persistOutcome`). Le document est relu à
+     * chaque passage de `runInTransaction` : un rejeu repart de l'état en base.
+     */
+    tx.status = "failed";
+    return true;
+  }
+
+  runtime.logger?.error?.(
+    "[submitExternalExecution] refus prestataire sur un statut qui n'admet pas failed",
+    {
+      txId: String(tx._id),
+      reference: tx.reference || null,
+      statut: tx.status,
+      provider: resolved.provider || tx.provider || null,
+      errorCode: result?.errorCode || null,
+      consequence:
+        "le statut n'a PAS été changé : la transaction reste dans son état " +
+        "courant et doit être traitée à la main",
     }
-
-    tx.failureReason =
-      result?.errorCode ||
-      result?.errorMessage ||
-      tx.failureReason ||
-      "PROVIDER_REFUSED";
-  } else if (tx.status === "pending") {
-    tx.status = "processing";
-  }
-
-  tx.metadata = {
-    ...(tx.metadata || {}),
-    execution: {
-      ...(tx.metadata?.execution || {}),
-      submittedAt: new Date().toISOString(),
-      resolvedProvider: resolved.provider || tx.provider || null,
-      providerResponse: sanitizeExecutionResult(result),
-    },
-  };
-
-  /**
-   * REFUS À LA SOUMISSION : LES FONDS SONT RENDUS (2026-12-12). La transaction
-   * passait à `failed` en gardant la réserve de l'expéditeur : argent bloqué,
-   * en silence. Désormais, DANS la même transaction Mongo que le statut, la
-   * réserve est libérée (ou les fonds remboursés s'ils avaient été prélevés),
-   * par la MÊME fonction que le rappel « échec » du prestataire, puis
-   * l'expéditeur est prévenu.
-   *
-   * ⚠️ `runInTransaction` peut REJOUER ce bloc après un conflit : chaque passage
-   * repart des drapeaux d'ORIGINE, sinon un `reserveReleased = true` laissé en
-   * mémoire par un passage annulé ferait sauter la libération au suivant.
-   */
-  const failedByProvider = refusParLePrestataire && tx.status === "failed";
-  const heldBefore = {
-    fundsReserved: tx.fundsReserved,
-    fundsCaptured: tx.fundsCaptured,
-    reserveReleased: tx.reserveReleased,
-    reserveReleasedAt: tx.reserveReleasedAt,
-    reversedAt: tx.reversedAt,
-  };
-
-  const session = await startTxSession();
-
-  try {
-    await runInTransaction(session, async (activeSession) => {
-      if (failedByProvider) {
-        tx.set(heldBefore);
-        await returnOutboundFundsOnFailure({ tx, session: activeSession });
-      }
-
-      await tx.save(maybeSessionOpts(activeSession));
-
-      if (failedByProvider) {
-        await notifyTransactionEvent(tx, "failed", activeSession, resolveSourceCurrency(tx));
-      }
-    });
-  } finally {
-    safeEndSession(session);
-  }
-
-  return {
-    success: true,
-    transactionId: tx._id.toString(),
-    status: tx.status,
-    providerStatus: tx.providerStatus,
-    providerReference: tx.providerReference,
-    provider: tx.provider || resolved.provider || null,
-    // Déjà passée en liste blanche par l'exécuteur (`providers/nextAction`).
-    nextAction: result?.nextAction || null,
-  };
+  );
+  return false;
 }
 
 module.exports = {
   submitExternalExecution,
+  submissionClaimFilter,
+  SUBMITTABLE_STATUSES,
+  SUBMISSION_LEASE_MS,
 };

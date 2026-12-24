@@ -1,5 +1,6 @@
 "use strict";
 
+const { requestFacts } = require("../shared/requestFacts");
 const createError = require("http-errors");
 
 const { initiateInternal } = require("./initiateInternal");
@@ -64,53 +65,6 @@ function pickUserId(req) {
   ).trim();
 }
 
-function buildDebugBody(body = {}) {
-  return {
-    funds: body?.funds,
-    destination: body?.destination,
-    provider: body?.provider,
-    method: body?.method,
-    txType: body?.txType,
-
-    pricingId: body?.pricingId,
-    quoteId: body?.quoteId,
-    effectivePricingId: body?.effectivePricingId,
-
-    country: body?.country,
-    fromCountry: body?.fromCountry,
-    toCountry: body?.toCountry,
-    sourceCountry: body?.sourceCountry,
-    destinationCountry: body?.destinationCountry,
-
-    toEmail: body?.toEmail,
-    recipientEmail: body?.recipientEmail,
-    recipientName: body?.recipientName,
-
-    securityQuestion: body?.securityQuestion,
-    securityAnswer: body?.securityAnswer ? "***" : undefined,
-    securityCode: body?.securityCode ? "***" : undefined,
-
-    amount: body?.amount,
-    amountSource: body?.amountSource,
-    amountTarget: body?.amountTarget,
-    netAmount: body?.netAmount,
-
-    currency: body?.currency,
-    currencySource: body?.currencySource,
-    currencyTarget: body?.currencyTarget,
-    senderCurrencyCode: body?.senderCurrencyCode,
-    localCurrencyCode: body?.localCurrencyCode,
-
-    operator: body?.operator,
-    phoneNumber: body?.phoneNumber,
-    cardNumber: body?.cardNumber ? "***" : undefined,
-    bankName: body?.bankName,
-
-    meta: body?.meta,
-    metadata: body?.metadata,
-  };
-}
-
 async function initiateByFlow(req, res, next) {
   try {
     const body = isTruthyObject(req.body) ? req.body : {};
@@ -125,9 +79,8 @@ async function initiateByFlow(req, res, next) {
     const userId = pickUserId(req);
 
     safeLog(reqLogger, "info", "[TX FLOW] initiateByFlow received", {
-      body: buildDebugBody(body),
+      facts: requestFacts(body),
       userId,
-      ip: req.ip || null,
     });
 
     /**
@@ -155,7 +108,7 @@ async function initiateByFlow(req, res, next) {
         provider,
         method,
         txType,
-        body: buildDebugBody(body),
+        facts: requestFacts(body),
       });
 
       throw createError(
@@ -176,7 +129,6 @@ async function initiateByFlow(req, res, next) {
         effectivePricingId:
           body?.effectivePricingId || body?.pricingId || body?.quoteId || null,
         userId,
-        ip: req.ip || null,
       });
 
       return initiateInternal(req, res, next);
@@ -191,7 +143,7 @@ async function initiateByFlow(req, res, next) {
         provider,
         method,
         txType,
-        body: buildDebugBody(body),
+        facts: requestFacts(body),
       });
 
       throw createError(400, "Flow transaction non supporté");
@@ -212,7 +164,7 @@ async function initiateByFlow(req, res, next) {
           provider,
           method,
           userId,
-          body: buildDebugBody(body),
+          facts: requestFacts(body),
         }
       );
 
@@ -231,7 +183,6 @@ async function initiateByFlow(req, res, next) {
         method,
         txType,
         userId,
-        ip: req.ip || null,
       });
 
       return initiateOutboundExternal(req, res, next);
@@ -246,7 +197,6 @@ async function initiateByFlow(req, res, next) {
         method,
         txType,
         userId,
-        ip: req.ip || null,
       });
 
       return initiateInboundExternal(req, res, next);
@@ -260,7 +210,7 @@ async function initiateByFlow(req, res, next) {
       method,
       txType,
       userId,
-      body: buildDebugBody(body),
+      facts: requestFacts(body),
     });
 
     throw createError(400, "Flow transaction non supporté");
@@ -271,9 +221,8 @@ async function initiateByFlow(req, res, next) {
       message: err?.message,
       status: err?.status || err?.statusCode || 500,
       stack: err?.stack,
-      body: buildDebugBody(req.body || {}),
+      facts: requestFacts(req.body),
       userId: pickUserId(req),
-      ip: req.ip || null,
     });
 
     next(err);

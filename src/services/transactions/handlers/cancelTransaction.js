@@ -2,6 +2,7 @@
 "use strict";
 
 const { treasurySystemTypeForMode } = require("../../treasuryRegistry");
+const logger = require("../../../utils/logger");
 const createError = require("http-errors");
 const { getTxMetrics } = require("../../txMetrics");
 
@@ -10,7 +11,7 @@ const { restorePromotion } = require("../../promotions/promotionRedemption");
 const { logTransaction, releaseSenderReserve, chargeCancellationFee, convertAmount, resolveTreasuryFromSystemType, normalizeTreasurySystemType, startTxSession, maybeSessionOpts, assertTransition, runInTransaction, safeAbort, safeEndSession } = runtime;
 
 /** Le taux réellement appliqué se déduit des montants — il ne s'invente pas. */
-const { tauxEffectif } = require("../../../utils/money");
+const { tauxEffectif, roundMoney } = require("../../../utils/money");
 
 /**
  * Modèles liés PARESSEUSEMENT : chaque accès de propriété va chercher le
@@ -140,7 +141,7 @@ async function resolveCancelFee({ tx, sourceCurrency, grossSource, cancelledBySe
   const fee = await resolveCancellationFeeAmounts({ tx, sourceCurrency, grossSource });
 
   return {
-    cancellationFee: round2(fee.cancellationFee),
+    cancellationFee: roundMoney(fee.cancellationFee, sourceCurrency),
     cancellationFeeType: fee.cancellationFeeType || "fixed",
     cancellationFeePercent: Number(fee.cancellationFeePercent || 0) || 0,
     cancellationFeeId: fee.cancellationFeeId || null,
@@ -172,7 +173,7 @@ async function resolveTreasuryCreditInCad({ cancellationFee, sourceCurrency }) {
         cancellationFee
       );
 
-      const convertedAmount = round2(toFloat(converted?.converted, 0));
+      const convertedAmount = roundMoney(toFloat(converted?.converted, 0), FEES_TREASURY_DEFAULT_CURRENCY);
       const convertedRate = Number(converted?.rate || 0) || 0;
 
       if (convertedAmount > 0) {
@@ -192,7 +193,12 @@ async function resolveTreasuryCreditInCad({ cancellationFee, sourceCurrency }) {
           tauxEffectif(convertedAmount, cancellationFee, convertedRate) ??
           treasuryConversionRate;
       }
-    } catch {
+    } catch (err) {
+      // Les frais restent dans la devise du client : rien n'est perdu, mais on le dit.
+      logger.warn?.("[TX-CORE][CANCEL] frais non convertis, gardés dans la devise source", {
+        currency: sourceCurrency,
+        message: err?.message,
+      });
       treasuryFeeAmount = cancellationFee;
       treasuryFeeCurrency = sourceCurrency;
       treasuryConversionRate = 1;
@@ -518,8 +524,6 @@ async function cancelController(req, res, next) {
       const treasuryMeta =
         cancellationFee > 0 ? resolveFeesTreasuryMeta(tx) : null;
 
-      let feeChargeResult = null;
-
       /**
        * ⚠️ `!tx.cancellationFeeCharged` EST INDISPENSABLE.
        *
@@ -541,7 +545,7 @@ async function cancelController(req, res, next) {
       }
 
       if (cancellationFee > 0 && !tx.cancellationFeeCharged) {
-        feeChargeResult = await chargeCancellationFee({
+        await chargeCancellationFee({
           transaction: tx,
           senderId: tx.sender,
           senderCurrency: sourceCurrency,
@@ -562,6 +566,7 @@ async function cancelController(req, res, next) {
         tx.cancellationFeeChargedAt = new Date();
       }
 
+      const wasUnderReview = tx.status === "pending_review";
       tx.status = "cancelled";
       tx.cancelledAt = new Date();
       promotionToRestore = tx.promotion || null;
@@ -612,7 +617,7 @@ async function cancelController(req, res, next) {
        * annulée, l'événement disparaît avec elle. Aucune notification n'est
        * émise en direct — c'est le worker qui draine l'Outbox après le commit.
        */
-      await notifyTransactionEvent(tx, "cancelled", sess, sourceCurrency);
+      await notifyTransactionEvent(tx, "cancelled", sess, sourceCurrency, { senderOnly: wasUnderReview });
 
       /**
        * Événement de domaine, sous la même session. Une annulation LIBÈRE DES
@@ -648,25 +653,11 @@ async function cancelController(req, res, next) {
         providerStatus: tx.providerStatus,
         reserveReleased: !!tx.reserveReleased,
         releasedAmount: grossSource,
-        refundedToSenderAfterFee: round2(grossSource - cancellationFee),
+        refundedToSenderAfterFee: roundMoney(grossSource - cancellationFee, sourceCurrency),
         currency: sourceCurrency,
         cancellationFeeInSenderCurrency: cancellationFee,
         cancellationFeeType,
         cancellationFeePercent,
-        cancellationFeeId,
-        cancellationFeeSource,
-        treasuryFeeCredited: treasuryFeeAmount,
-        treasuryFeeCurrency,
-        treasuryConversionRate,
-        treasuryUserId:
-          treasuryMeta?.treasuryUserId || tx.treasuryUserId || null,
-        treasurySystemType:
-          treasuryMeta?.treasurySystemType ||
-          tx.treasurySystemType ||
-          FEES_TREASURY_SYSTEM_TYPE,
-        treasuryLabel:
-          treasuryMeta?.treasuryLabel || tx.treasuryLabel || FEES_TREASURY_LABEL,
-        feeChargeResult: feeChargeResult || null,
       };
     });
 

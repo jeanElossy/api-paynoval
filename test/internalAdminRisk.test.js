@@ -11,7 +11,7 @@ test("chaque route de risque exige le jeton interne", () => {
   const routes = src("routes/internalAdminTransactions.routes.js");
   const lines = routes.split("\n").filter((l) => l.includes("riskAdmin."));
   assert.equal(lines.length, 10);
-  for (const line of lines) assert.match(line, /requireInternalToken, riskAdmin\./);
+  for (const line of lines) assert.match(line, /verifyInternalToken, riskAdmin\./);
 });
 
 test("une réconciliation illisible répond 503, jamais une liste vide", () => {

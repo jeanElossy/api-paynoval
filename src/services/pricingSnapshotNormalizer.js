@@ -56,11 +56,11 @@ function normalizePricingSnapshot(pricingSnapshot = {}) {
     result.appliedRate != null ? Number(result.appliedRate) : null;
 
   const feeRevenueTreasuryCurrency = upper(
-    result?.feeRevenue?.treasuryCurrency || "CAD"
+    result?.feeRevenue?.treasuryCurrency || result?.feeRevenue?.adminCurrency || "CAD"
   );
 
   const fxRevenueTreasuryCurrency = upper(
-    result?.fxRevenue?.treasuryCurrency || "CAD"
+    result?.fxRevenue?.treasuryCurrency || result?.fxRevenue?.adminCurrency || "CAD"
   );
 
   const feeRevenue = {

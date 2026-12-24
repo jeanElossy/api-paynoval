@@ -5,7 +5,7 @@
  */
 
 const express = require("express");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const { query } = require("express-validator");
 
 const { protect } = require("../middleware/authMiddleware");
@@ -14,7 +14,8 @@ const { getMyLimits } = require("../controllers/limitsController");
 
 const router = express.Router();
 
-const limiteurLecture = rateLimit({
+const limiteurLecture = sharedRateLimit({
+  prefix: "rl:tx-core-limits:",
   windowMs: 60 * 1000,
   max: 60,
   standardHeaders: true,

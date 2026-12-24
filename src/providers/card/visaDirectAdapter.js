@@ -84,6 +84,29 @@ function okResult({ providerReference, externalStatus = "PENDING", message, raw 
   };
 }
 
+/**
+ * Coupure, délai dépassé ou 5xx : l'ordre est PEUT-ÊTRE passé. Le traiter comme
+ * un refus rendrait l'argent d'un versement déjà payé (2026-12-24).
+ */
+function isUnknownOutcome(err) {
+  const status = Number(err?.response?.status);
+  return !Number.isInteger(status) || status >= 500;
+}
+
+function uncertainResult(err) {
+  return {
+    ok: true,
+    uncertain: true,
+    provider: PROVIDER,
+    providerReference: null,
+    externalStatus: "SUBMISSION_UNCERTAIN",
+    status: mapStatus("PROCESSING"),
+    errorCode: err?.code || "VISA_OUTCOME_UNKNOWN",
+    message: "Issue inconnue : à relire chez le prestataire",
+    raw: {},
+  };
+}
+
 function failResult({
   providerReference = null,
   externalStatus = "FAILED",
@@ -147,6 +170,8 @@ async function payout(input = {}) {
       raw: data,
     });
   } catch (err) {
+    if (isUnknownOutcome(err)) return uncertainResult(err);
+
     return failResult({
       providerReference: err?.response?.data?.providerReference || null,
       externalStatus: err?.response?.data?.status || "FAILED",
@@ -258,6 +283,8 @@ async function collect(input = {}) {
       raw: data,
     });
   } catch (err) {
+    if (isUnknownOutcome(err)) return uncertainResult(err);
+
     return failResult({
       providerReference: err?.response?.data?.providerReference || null,
       externalStatus: err?.response?.data?.status || "FAILED",

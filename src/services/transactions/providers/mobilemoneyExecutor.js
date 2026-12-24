@@ -9,6 +9,7 @@ function usableRecipientName(value) {
 const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
+const { sendToProvider } = require("./sendToProvider");
 
 /**
  * Rang d'essai d'un ordre chez le prestataire (`metadata.providerAttempt`).
@@ -177,7 +178,7 @@ async function executeMobileMoneyPayout({ req, transaction }) {
   }
 
   const payload = buildMobileMoneyPayoutPayload(transaction);
-  const result = await adapter.payout(payload);
+  const result = await sendToProvider(adapter, "payout", payload);
 
   return {
     /**
@@ -246,7 +247,7 @@ async function startMobileMoneyCollection({ req, transaction }) {
   }
 
   const payload = buildMobileMoneyCollectionPayload(transaction);
-  const result = await adapter.collect(payload);
+  const result = await sendToProvider(adapter, "collect", payload);
 
   return {
     /** Voir `executeMobileMoneyPayout` : le verdict de l'opérateur remonte. */

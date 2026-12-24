@@ -76,10 +76,6 @@ function decimalToNumber(value) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function differs(a, b) {
-  return Math.abs(decimalToNumber(a) - decimalToNumber(b)) > EPSILON;
-}
-
 function model(name) {
   const conn = getTxConn();
   if (!conn.models[name]) throw new Error(`Modèle ${name} non enregistré`);
@@ -99,32 +95,73 @@ function model(name) {
  */
 async function checkWalletBalances({ limit }) {
   const TxWalletBalance = model("TxWalletBalance");
-  const anomalies = [];
 
-  const wallets = await TxWalletBalance.find({})
-    .select("_id user currency amount availableAmount reservedAmount")
-    .limit(limit)
-    .lean();
+  /**
+   * TOUS les portefeuilles, comparés par la base (2026-12-24). La lecture
+   * prenait les 5 000 premiers, toujours les mêmes : un écart sur le 5 001e
+   * n'aurait jamais été vu. Un montant illisible est un écart, pas un zéro.
+   */
+  const dec = (field) => ({
+    $convert: { input: { $ifNull: [field, 0] }, to: "decimal", onError: null, onNull: null },
+  });
 
-  for (const w of wallets) {
-    const total = decimalToNumber(w.availableAmount) + decimalToNumber(w.reservedAmount);
+  const [checked, wallets] = await Promise.all([
+    TxWalletBalance.estimatedDocumentCount(),
+    TxWalletBalance.aggregate([
+      {
+        $addFields: {
+          _gap: { $subtract: [dec("$amount"), { $add: [dec("$availableAmount"), dec("$reservedAmount")] }] },
+        },
+      },
+      {
+        $match: {
+          $expr: { $or: [{ $eq: ["$_gap", null] }, { $gt: [{ $abs: "$_gap" }, EPSILON] }] },
+        },
+      },
+      { $limit: limit },
+      { $project: { user: 1, currency: 1, amount: 1, availableAmount: 1, reservedAmount: 1 } },
+    ]),
+  ]);
 
-    if (differs(w.amount, total)) {
-      anomalies.push({
-        type: ANOMALIES.WALLET_IMBALANCE,
-        walletId: String(w._id),
-        userId: String(w.user),
-        currency: w.currency,
-        amount: decimalToNumber(w.amount),
-        available: decimalToNumber(w.availableAmount),
-        reserved: decimalToNumber(w.reservedAmount),
-        expected: total,
-        detail: "amount ≠ availableAmount + reservedAmount",
-      });
-    }
+  const anomalies = wallets.map((w) => ({
+    type: ANOMALIES.WALLET_IMBALANCE,
+    walletId: String(w._id),
+    userId: String(w.user),
+    currency: w.currency,
+    amount: decimalToNumber(w.amount),
+    available: decimalToNumber(w.availableAmount),
+    reserved: decimalToNumber(w.reservedAmount),
+    expected: decimalToNumber(w.availableAmount) + decimalToNumber(w.reservedAmount),
+    detail: "amount ≠ availableAmount + reservedAmount",
+  }));
+
+  return { checked, anomalies };
+}
+
+/**
+ * Parcourt TOUTE la fenêtre par lots, dans l'ordre des identifiants. Un plafond
+ * de sécurité existe ; s'il est atteint, le rapport le dit (`truncated`).
+ */
+const MAX_SCANNED = Math.max(5000, Number(process.env.RECONCILIATION_MAX_SCANNED || 200000));
+
+async function scanAll(Model, filter, fields, batchSize, onBatch) {
+  let lastId = null;
+  let checked = 0;
+
+  while (checked < MAX_SCANNED) {
+    const batch = await Model.find(lastId ? { $and: [filter, { _id: { $gt: lastId } }] } : filter)
+      .select(fields)
+      .sort({ _id: 1 })
+      .limit(batchSize)
+      .lean();
+
+    if (batch.length) await onBatch(batch);
+    checked += batch.length;
+    if (batch.length < batchSize) return { checked, truncated: false };
+    lastId = batch[batch.length - 1]._id;
   }
 
-  return { checked: wallets.length, anomalies };
+  return { checked, truncated: true };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -207,11 +244,16 @@ function analyserTransaction(tx, own) {
   /**
    * Deux écritures identiques (même compte, même sens, même type) pour un même
    * mouvement : c'est la signature d'un rejeu qui a franchi les gardes.
+   *
+   * `dedupKey` nomme le mouvement. Sans elle, tout REMBOURSEMENT normal sonnait
+   * comme un doublon : il rend le montant puis les frais, deux `REVERSAL` par le
+   * même compte de passage (constaté au banc, 2026-12-24). Une alarme qui sonne
+   * à chaque remboursement finit ignorée. Absente des écritures anciennes.
    */
   const seen = new Map();
 
   for (const e of own) {
-    const key = `${e.accountId}|${e.direction}|${e.entryType}`;
+    const key = [e.accountId, e.direction, e.entryType, e.dedupKey].filter(Boolean).join("|");
     seen.set(key, (seen.get(key) || 0) + 1);
   }
 
@@ -284,40 +326,36 @@ async function checkTransactionLedger({ sinceHours, limit }) {
   const since = new Date(Date.now() - sinceHours * 60 * 60 * 1000);
   const anomalies = [];
 
-  const transactions = await Transaction.find({
-    createdAt: { $gte: since },
-    $or: [{ fundsCaptured: true }, { beneficiaryCredited: true }],
-    ...NOT_SANDBOX,
-  })
-    .select(
-      "_id reference status flow fundsCaptured beneficiaryCredited " +
-        "fundsCapturedAt beneficiaryCreditedAt createdAt"
-    )
-    .limit(limit)
-    .lean();
+  const scan = await scanAll(
+    Transaction,
+    {
+      createdAt: { $gte: since },
+      $or: [{ fundsCaptured: true }, { beneficiaryCredited: true }],
+      ...NOT_SANDBOX,
+    },
+    "_id reference status flow fundsCaptured beneficiaryCredited " +
+      "fundsCapturedAt beneficiaryCreditedAt createdAt",
+    Math.min(limit, 1000),
+    async (transactions) => {
+      const entries = await LedgerEntry.find({ transactionId: { $in: transactions.map((t) => t._id) } })
+        .select("_id transactionId direction entryType amount currency accountId dedupKey")
+        .lean();
 
-  if (!transactions.length) return { checked: 0, anomalies };
+      /** Index : transactionId → écritures. */
+      const byTx = new Map();
+      for (const e of entries) {
+        const key = String(e.transactionId);
+        if (!byTx.has(key)) byTx.set(key, []);
+        byTx.get(key).push(e);
+      }
 
-  const ids = transactions.map((t) => t._id);
+      for (const tx of transactions) {
+        anomalies.push(...analyserTransaction(tx, byTx.get(String(tx._id)) || []));
+      }
+    }
+  );
 
-  const entries = await LedgerEntry.find({ transactionId: { $in: ids } })
-    .select("_id transactionId direction entryType amount currency accountId")
-    .lean();
-
-  /** Index : transactionId → écritures. */
-  const byTx = new Map();
-  for (const e of entries) {
-    const key = String(e.transactionId);
-    if (!byTx.has(key)) byTx.set(key, []);
-    byTx.get(key).push(e);
-  }
-
-  for (const tx of transactions) {
-    const own = byTx.get(String(tx._id)) || [];
-    anomalies.push(...analyserTransaction(tx, own));
-  }
-
-  return { checked: transactions.length, anomalies };
+  return { ...scan, anomalies };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -400,24 +438,30 @@ function findOrphanEntries(entries, { parentIds = new Set(), refundReferences = 
 }
 
 async function checkOrphanLedgerEntries({ sinceHours, limit }) {
-  const Transaction = model("Transaction");
   const LedgerEntry = model("LedgerEntry");
-
   const since = new Date(Date.now() - sinceHours * 60 * 60 * 1000);
+  const anomalies = [];
 
-  const entries = await LedgerEntry.find({
-    createdAt: { $gte: since },
-    transactionId: { $ne: null },
-    // Contrôle de production : les écritures de simulation se rattachent à
-    // leurs propres parents (`SandboxLedgerOperation`) et ne sont pas
-    // examinées ici (`utils/accountMode.liveOnlyFilter`).
-    ...liveOnlyFilter(),
-  })
-    .select("_id transactionId reference entryType amount currency")
-    .limit(limit)
-    .lean();
+  const scan = await scanAll(
+    LedgerEntry,
+    {
+      createdAt: { $gte: since },
+      transactionId: { $ne: null },
+      // Contrôle de production : les écritures de simulation se rattachent à
+      // leurs propres parents (`SandboxLedgerOperation`) et ne sont pas
+      // examinées ici (`utils/accountMode.liveOnlyFilter`).
+      ...liveOnlyFilter(),
+    },
+    "_id transactionId reference entryType amount currency",
+    Math.min(limit, 1000),
+    async (entries) => anomalies.push(...(await orphansAmong(entries)))
+  );
 
-  if (!entries.length) return { checked: 0, anomalies: [] };
+  return { ...scan, anomalies };
+}
+
+async function orphansAmong(entries) {
+  const Transaction = model("Transaction");
 
   const ids = [...new Set(entries.map((e) => String(e.transactionId)))];
   const objectIds = entries.map((e) => e.transactionId);
@@ -459,10 +503,7 @@ async function checkOrphanLedgerEntries({ sinceHours, limit }) {
       : []
   );
 
-  return {
-    checked: entries.length,
-    anomalies: findOrphanEntries(entries, { parentIds, refundReferences }),
-  };
+  return findOrphanEntries(entries, { parentIds, refundReferences });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -551,8 +592,16 @@ async function reconcileTransactions({ sinceHours = 48, limit = 5000 } = {}) {
       ledgerEntries: orphans.checked,
       reservations: reservations.checked,
     },
+    truncated: Boolean(ledger.truncated || orphans.truncated),
     anomalies,
   };
+
+  if (report.truncated) {
+    logger.error?.("[RECONCILE][TX] fenêtre NON couverte en entier", {
+      checked: report.checked,
+      consequence: "des écarts peuvent exister au-delà ; relever RECONCILIATION_MAX_SCANNED",
+    });
+  }
 
   if (report.healthy) {
     logger.info?.("[RECONCILE][TX] aucun écart", { checked: report.checked });
@@ -645,7 +694,7 @@ async function reconcileOneTransaction(transactionId) {
   }
 
   const own = await LedgerEntry.find({ transactionId: tx._id })
-    .select("_id transactionId direction entryType amount currency accountId")
+    .select("_id transactionId direction entryType amount currency accountId dedupKey")
     .lean();
 
   return {

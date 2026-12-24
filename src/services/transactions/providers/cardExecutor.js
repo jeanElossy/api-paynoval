@@ -3,6 +3,7 @@
 const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
+const { sendToProvider } = require("./sendToProvider");
 const { sanitizeNextAction } = require("./nextAction");
 
 function buildCardPayoutPayload(tx) {
@@ -131,7 +132,7 @@ async function executeCardPayout({ req, transaction }) {
   }
 
   const payload = buildCardPayoutPayload(transaction);
-  const result = await adapter.payout(payload);
+  const result = await sendToProvider(adapter, "payout", payload);
 
   return {
     /**
@@ -149,6 +150,7 @@ async function executeCardPayout({ req, transaction }) {
      * `failResult`. Tout dépôt par carte empruntait donc ce chemin.
      */
     ok: result?.ok !== false,
+    uncertain: result?.uncertain === true,
     /**
      * `mock` remonte du bloc simulé de l'adapter (`raw.mock`). Sans lui,
      * une référence prestataire FABRIQUÉE est indiscernable d'une vraie
@@ -189,11 +191,12 @@ async function startCardTopup({ req, transaction }) {
   }
 
   const payload = buildCardTopupPayload(transaction);
-  const result = await adapter.collect(payload);
+  const result = await sendToProvider(adapter, "collect", payload);
 
   return {
     /** Voir `executeCardPayout` : le verdict du prestataire doit remonter. */
     ok: result?.ok !== false,
+    uncertain: result?.uncertain === true,
     /**
      * `mock` remonte du bloc simulé de l'adapter (`raw.mock`). Sans lui,
      * une référence prestataire FABRIQUÉE est indiscernable d'une vraie

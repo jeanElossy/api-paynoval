@@ -501,18 +501,15 @@ test("les primitives à déclenchement unique portent toutes une portée", () =>
   }
 });
 
-test("le remboursement et les lignes de revenu restent DÉLIBÉRÉMENT sans clé", () => {
+test("remboursement : clé par DEMANDE ; lignes de revenu : délibérément sans clé", () => {
   /**
    * Ce test verrouille une ABSENCE, ce qui est inhabituel — mais l'absence est
-   * ici un choix, pas un oubli : ces deux mouvements peuvent légitimement se
-   * répéter à l'identique sur une même transaction (deux remboursements
-   * partiels du même montant, deux commissions vers la même trésorerie). Une
-   * portée dérivée du seul contexte refuserait le second, c'est-à-dire
-   * perdrait de l'argent réellement dû ou réellement encaissé.
+   * ici un choix, pas un oubli : un même mouvement peut légitimement se répéter
+   * à l'identique sur une transaction. Une portée dérivée du seul contexte
+   * refuserait le second.
    *
-   * Le jour où l'appelant transmettra l'identité du remboursement ou de la
-   * ligne de revenu, ce test devra être mis à jour EN MÊME TEMPS que la portée
-   * — c'est exactement ce qu'on veut forcer.
+   * Depuis le 2026-12-24, le remboursement porte l'identité de sa demande
+   * (`refundId`) : le même ne passe pas deux fois, deux demandes distinctes si.
    */
   const fs = require("node:fs");
   const source = fs.readFileSync(
@@ -527,5 +524,6 @@ test("le remboursement et les lignes de revenu restent DÉLIBÉRÉMENT sans clé
   );
 
   // Et la raison doit rester écrite à côté du code, pas seulement ici.
-  assert.match(source, /AUCUN `dedupScope` ICI, ET C'EST DÉLIBÉRÉ/);
+  assert.match(source, /AUCUN `dedupScope` ICI, POUR LA MÊME RAISON/);
+  assert.match(source, /dedupScope: refundId \? `refundSenderFunds:\$\{String\(refundId\)\}` : null/);
 });

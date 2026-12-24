@@ -9,27 +9,11 @@
  */
 
 
-const crypto = require('crypto');
+const { timingSafeEqualStr, extractInternalToken } = require('../utils/internalTokens');
 const config = require('../config');
 
-function timingSafeEqualStr(a, b) {
-  const aBuf = Buffer.from(String(a || ''), 'utf8');
-  const bBuf = Buffer.from(String(b || ''), 'utf8');
-
-  const len = Math.max(aBuf.length, bBuf.length);
-  const aPadded = Buffer.concat([aBuf, Buffer.alloc(len - aBuf.length)]);
-  const bPadded = Buffer.concat([bBuf, Buffer.alloc(len - bBuf.length)]);
-
-  const eq = crypto.timingSafeEqual(aPadded, bPadded);
-  return eq && aBuf.length === bBuf.length;
-}
-
 module.exports = function onlyGateway(req, res, next) {
-  const got =
-    req.headers['x-internal-token'] ||
-    req.headers['X-Internal-Token'] ||
-    req.headers['x-internal-token'.toUpperCase()] ||
-    '';
+  const got = extractInternalToken(req);
 
   const expected =
     (process.env.GATEWAY_INTERNAL_TOKEN ||

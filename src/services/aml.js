@@ -1,7 +1,9 @@
 // File: services/aml.js
 "use strict";
 
+const mongoose = require("mongoose");
 const AMLLog = require("../models/AMLLog");
+const { RELEASED_STATUSES } = require("./limits/limitUsage");
 const { isAccountMode, resolveUserMode } = require("../utils/accountMode");
 
 const { getSingleTxLimit } = require("../tools/amlLimits");
@@ -229,19 +231,13 @@ function buildCurrencyOrMatch(currencyISO) {
 
   const values = Array.from(compat).filter(Boolean);
 
+  // Devise de DÉPART seulement (2026-12-24) : la devise reçue ou celle des frais
+  // rattachait à un cumul en F CFA des envois faits en dollars.
   return {
     $or: [
       { currencySource: { $in: values } },
-      { currencyTarget: { $in: values } },
-      { currency: { $in: values } },
-      { currencyCode: { $in: values } },
-      { senderCurrencyCode: { $in: values } },
-      { senderCurrencySymbol: { $in: values } },
-      { localCurrencyCode: { $in: values } },
-      { localCurrencySymbol: { $in: values } },
-      { "money.source.currency": { $in: values } },
-      { "money.target.currency": { $in: values } },
-      { "money.feeSource.currency": { $in: values } },
+      { currencySource: { $exists: false }, senderCurrencySymbol: { $in: values } },
+      { currencySource: { $exists: false }, "money.source.currency": { $in: values } },
     ],
   };
 }
@@ -307,24 +303,19 @@ function buildProviderOrMatch(provider) {
   };
 }
 
-function buildUserOrMatch(userId) {
+/**
+ * Ce que le compte a LANCÉ, et qui n'est pas revenu (2026-12-24).
+ *
+ * L'ancien filtre comptait aussi l'argent REÇU, les opérations échouées ou
+ * annulées, et n'importe quelle devise de la ligne (cible, frais). L'identifiant
+ * y était un texte : `aggregate` ne convertit rien, le cumul valait donc zéro.
+ */
+function buildInitiatorMatch(userId) {
   const uid = String(userId || "").trim();
-
-  return {
-    $or: [
-      { userId: uid },
-      { sender: uid },
-      { receiver: uid },
-      { createdBy: uid },
-      { ownerUserId: uid },
-      { initiatorUserId: uid },
-      { "meta.userId": uid },
-      { "metadata.userId": uid },
-      { "meta.ownerUserId": uid },
-      { "metadata.ownerUserId": uid },
-    ],
-  };
+  return { userId: mongoose.isValidObjectId(uid) ? new mongoose.Types.ObjectId(uid) : uid };
 }
+
+const STILL_COUNTED = Object.freeze({ status: { $nin: [...RELEASED_STATUSES] } });
 
 function mergeAndQueries(...parts) {
   const cleanParts = parts.filter(
@@ -447,7 +438,7 @@ async function getUserTransactionsStats(userId, provider, currencyISO = null, { 
   const currency = normalizeIso(currencyISO);
   const currencyMatch = currency ? buildCurrencyOrMatch(currency) : {};
   const providerMatch = buildProviderOrMatch(provider);
-  const userMatch = buildUserOrMatch(uid);
+  const userMatch = buildInitiatorMatch(uid);
 
   const now = Date.now();
   const lastHourDate = new Date(now - 60 * 60 * 1000);
@@ -458,7 +449,7 @@ async function getUserTransactionsStats(userId, provider, currencyISO = null, { 
     createdAt: { $gte: lastHourDate },
   });
 
-  const dailyQuery = mergeAndQueries(userMatch, providerMatch, currencyMatch, {
+  const dailyQuery = mergeAndQueries(userMatch, providerMatch, currencyMatch, STILL_COUNTED, {
     createdAt: { $gte: last24hDate },
   });
 

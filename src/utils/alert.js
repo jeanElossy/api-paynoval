@@ -1,229 +1,162 @@
 // src/utils/alert.js
 "use strict";
 
+/**
+ * ALERTES DE L'ÉQUIPE — conformité (AML) et argent (règlement incohérent).
+ *
+ * ⚠️ RÉÉCRIT LE 2026-12-24 (règle B.4). L'alerte recevait le document
+ * utilisateur ENTIER et le recopiait tel quel dans le journal, dans l'e-mail et
+ * vers le webhook : e-mail, téléphone, données d'identité. Et le HTML de l'e-mail
+ * n'était pas échappé : un nom choisi par un client pouvait y poser un lien.
+ *
+ * Désormais, seuls les CHAMPS NOMMÉS ci-dessous sortent. L'équipe ouvre le
+ * dossier dans le back-office pour le reste — comme chez Stripe, une alerte dit
+ * quoi regarder, elle ne transporte pas le dossier.
+ *
+ * Un seul transport e-mail : SendGrid. Une voie SMTP a existé ici sans jamais
+ * être configurée : les alertes ne partaient pas (2026-09-02). Ne pas la remettre.
+ */
+
 const axios = require("axios");
 const sgMail = require("@sendgrid/mail");
 const logger = require("../logger");
 
-const ALERT_EMAIL = process.env.FRAUD_ALERT_EMAIL;
-const ALERT_WEBHOOK_URL = process.env.FRAUD_ALERT_WEBHOOK_URL;
+const ALERT_FIELDS = Object.freeze([
+  "type",
+  "provider",
+  "amount",
+  "currency",
+  "country",
+  "field",
+  "code",
+  "reason",
+  "flagReason",
+  "count",
+  "limit",
+  "score",
+  "transactionId",
+  "reference",
+  "flow",
+  "consequence",
+]);
 
-/* ---------------- TEMPLATE HTML ALERT AML ---------------- */
+const MAX_TEXT = 300;
 
-const AML_EMAIL_TEMPLATE = `
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="UTF-8">
-  <meta name="color-scheme" content="light dark">
-  <meta name="supported-color-schemes" content="light dark">
-  <title>Alerte AML - PayNoval</title>
-  <style>
-    :root { color-scheme: light dark; supported-color-schemes: light dark; }
-    body {
-      font-family: 'Segoe UI', 'Roboto', Arial, sans-serif;
-      background: #f5f6fa;
-      color: #222;
-      margin: 0;
-      padding: 0;
-      -webkit-font-smoothing: antialiased;
-    }
-    .container {
-      background: #fff;
-      max-width: 480px;
-      margin: 40px auto;
-      border-radius: 14px;
-      box-shadow: 0 6px 24px rgba(32,45,90,0.07);
-      padding: 32px 24px;
-      border-top: 8px solid #0D7E58;
-    }
-    .logo { text-align: center; margin-bottom: 24px; }
-    .logo img { width: 120px; height: auto; border-radius: 12px; }
-    h2 { color: #0D7E58; margin-bottom: 10px; text-align: center; letter-spacing: 1px; }
-    .meta { font-size: 14px; color: #8c98a4; text-align: center; margin-bottom: 24px; }
-    .summary {
-      background: #e6f5ee;
-      border-left: 4px solid #0D7E58;
-      padding: 12px 16px;
-      border-radius: 6px;
-      margin-bottom: 22px;
-      font-size: 15px;
-      line-height: 1.6;
-      color: #124d38;
-    }
-    .details {
-      font-family: 'Fira Mono', 'Menlo', 'Consolas', monospace;
-      font-size: 13px;
-      background: #f4faf7;
-      border-radius: 8px;
-      padding: 16px;
-      margin: 18px 0 12px 0;
-      color: #124d38;
-      white-space: pre-wrap;
-      word-break: break-all;
-      border: 1px solid #e0eee8;
-    }
-    .footer { text-align: center; font-size: 12px; color: #8c98a4; margin-top: 28px; }
-    @media (prefers-color-scheme: dark) {
-      body { background: #171c23; color: #eceff4;}
-      .container { background: #232b3a; box-shadow: 0 8px 32px rgba(10,16,42,0.24); border-top: 8px solid #0D7E58;}
-      h2 { color: #53e6ad;}
-      .summary { background: #183f2f; color: #53e6ad; border-left: 4px solid #0D7E58;}
-      .details { background: #1c2b23; color: #a3f9ce; border: 1px solid #265646;}
-      .footer { color: #616e8c;}
-    }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="logo">
-      <img src="https://i.imgur.com/OZ6YQhC.png" alt="PayNoval Logo"/>
-    </div>
-    <h2>🚨 Alerte AML</h2>
-    <div class="meta">
-      <strong>PayNoval Compliance Monitor</strong><br>
-      <span>{{date}}</span>
-    </div>
-    <div class="summary">
-      <b>Type :</b> {{type}}<br>
-      <b>Utilisateur :</b> {{user}}<br>
-      <b>Montant :</b> {{amount}}<br>
-      <b>Provider :</b> {{provider}}<br>
-      <b>Flag :</b> {{flagReason}}
-    </div>
-    <div class="details">{{details}}</div>
-    <div class="footer">
-      Ceci est une alerte automatique.<br>
-      © PayNoval AML System
-    </div>
-  </div>
-</body>
-</html>
-`;
+const LABELS = Object.freeze({
+  type: "Type",
+  userId: "Utilisateur",
+  provider: "Moyen de paiement",
+  amount: "Montant",
+  currency: "Devise",
+  country: "Pays",
+  field: "Champ concerné",
+  code: "Code",
+  reason: "Motif",
+  flagReason: "Signal",
+  count: "Nombre",
+  limit: "Plafond",
+  score: "Score",
+  transactionId: "Transaction",
+  reference: "Référence",
+  flow: "Parcours",
+  consequence: "Conséquence",
+});
 
-// Rendu HTML AML
-function renderAmlAlertHtml(payload = {}) {
-  const details = JSON.stringify(payload, null, 2);
+/** Ne garde que les champs nommés, en texte borné. L'utilisateur se réduit à son identifiant. */
+function pickAlertFields(payload = {}) {
+  const out = {};
 
-  const vars = {
-    date: new Date().toLocaleString(),
-    type: payload.type || "Non spécifié",
-    user: payload.user?.email || payload.user?.id || "Inconnu",
-    amount: payload.amount ?? "—",
-    provider: payload.provider || "—",
-    flagReason: payload.flagReason || payload.reason || "—",
-    details,
-  };
+  for (const field of ALERT_FIELDS) {
+    const value = payload?.[field];
+    if (value === undefined || value === null || value === "" || typeof value === "object") continue;
+    out[field] = typeof value === "number" ? value : String(value).slice(0, MAX_TEXT);
+  }
 
-  return AML_EMAIL_TEMPLATE.replace(/{{(\w+)}}/g, (_, k) => {
-    const v = vars[k];
-    return v === undefined || v === null ? "" : String(v);
-  });
+  const user = payload?.user;
+  const userId = payload?.userId || user?._id || user?.id;
+  if (userId) out.userId = String(userId);
+
+  return out;
 }
 
-/* ---------------- Transport e-mail — SENDGRID ---------------- */
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 
-/**
- * ⚠️ LA VOIE SMTP A ÉTÉ RETIRÉE LE 2026-09-02, ET CE N'ÉTAIT PAS DU MÉNAGE.
- *
- * Ce fichier construisait un transport `nodemailer` à partir de `SMTP_HOST`,
- * `SMTP_USER` et `SMTP_PASS`. **PayNoval n'envoie pas par SMTP** — la
- * production envoie par SendGrid (`utils/sendEmail.js` du backend principal a
- * déjà retiré sa voie SMTP pour la même raison). Ces variables n'existent donc
- * pas en production.
- *
- * Conséquence, jusqu'à aujourd'hui : `getSmtpTransport()` ne les trouvait pas,
- * journalisait un `warn` et rendait `null` — et **l'alerte de fraude AML ne
- * partait jamais par e-mail**. Le seul canal qui fonctionnait était le webhook,
- * s'il était configuré. Une alerte de conformité qui ne part pas est pire
- * qu'une absence d'alerte : on croit être averti.
- *
- * ⚠️ NE PAS REMETTRE DE VOIE SMTP ICI. Si un jour un second fournisseur est
- * nécessaire, il se choisit explicitement par variable d'environnement, avec un
- * démarrage qui ANNONCE lequel est actif — jamais par un repli silencieux.
- */
-const SENDGRID_API_KEY = process.env.SENDGRID_API_KEY || "";
-const ALERT_FROM =
-  process.env.ALERT_EMAIL_FROM ||
-  process.env.SENDGRID_FROM ||
-  process.env.EMAIL_FROM ||
-  "";
+function renderAlertHtml(fields, title) {
+  const rows = Object.entries(fields)
+    .map(
+      ([key, value]) =>
+        `<tr><td style="padding:6px 12px 6px 0;color:#5b6770">${escapeHtml(LABELS[key] || key)}</td>` +
+        `<td style="padding:6px 0"><b>${escapeHtml(value)}</b></td></tr>`
+    )
+    .join("");
 
-let sendgridPret = false;
+  return (
+    '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"></head>' +
+    '<body style="font-family:Arial,sans-serif;color:#222;margin:0;padding:24px">' +
+    `<h2 style="color:#0D7E58;margin:0 0 16px">${escapeHtml(title)}</h2>` +
+    `<table style="border-collapse:collapse;font-size:14px">${rows}</table>` +
+    '<p style="color:#5b6770;font-size:12px;margin-top:24px">Alerte automatique PayNoval. ' +
+    "Ouvrez le dossier dans le back-office pour le détail.</p></body></html>"
+  );
+}
 
-function preparerSendGrid() {
-  if (sendgridPret) return true;
+function renderAlertText(fields, title) {
+  return [title, "", ...Object.entries(fields).map(([key, value]) => `${LABELS[key] || key} : ${value}`)].join("\n");
+}
 
-  if (!SENDGRID_API_KEY || !ALERT_FROM) {
-    /**
-     * B.6 : on dit la CONSÉQUENCE, pas seulement le manque. Une ligne
-     * « SENDGRID_API_KEY absente » sans sa conséquence se lit comme un détail
-     * de configuration ; celle-ci se lit comme ce qu'elle est.
-     */
+const sender = (env = process.env) => env.ALERT_EMAIL_FROM || env.SENDGRID_FROM || env.EMAIL_FROM || "";
+
+async function sendWebhook(fields, title) {
+  const url = process.env.FRAUD_ALERT_WEBHOOK_URL;
+  if (!url) return;
+
+  try {
+    await axios.post(url, { title, ...fields }, { timeout: 5000 });
+  } catch (e) {
+    logger.error("[ALERTE][webhook] non envoyée", { type: fields.type, message: e.message, code: e.code });
+  }
+}
+
+async function sendEmail(fields, title) {
+  const to = process.env.FRAUD_ALERT_EMAIL;
+  if (!to) return;
+
+  const from = sender();
+  if (!process.env.SENDGRID_API_KEY || !from) {
+    // La conséquence, pas seulement le manque (règle B.6).
     logger.error(
-      "[AML-FRAUD-ALERT][email] SENDGRID_API_KEY ou expéditeur absent — " +
-        "AUCUNE alerte de fraude ne partira par e-mail. Seul le webhook, s'il " +
-        "est configuré, reste. Renseigner SENDGRID_API_KEY et ALERT_EMAIL_FROM."
+      "[ALERTE][email] SENDGRID_API_KEY ou expéditeur absent — AUCUNE alerte ne partira par " +
+        "e-mail. Seul le webhook, s'il est configuré, reste."
     );
-
-    return false;
+    return;
   }
 
-  sgMail.setApiKey(SENDGRID_API_KEY);
-  sendgridPret = true;
-
-  return true;
-}
-
-/* ---------------- ALERTE ENVOI ---------------- */
-
-async function sendFraudAlert(payload = {}) {
-  // Toujours log en erreur (c'est une alerte)
-  logger.error("[AML-FRAUD-ALERT]", { payload });
-
-  // Webhook (Slack/Teams/Discord/SIEM/etc)
-  if (ALERT_WEBHOOK_URL) {
-    try {
-      await axios.post(ALERT_WEBHOOK_URL, payload, { timeout: 5000 });
-      logger.info("[AML-FRAUD-ALERT][webhook] sent");
-    } catch (e) {
-      logger.error("[AML-FRAUD-ALERT][webhook] fail", {
-        message: e.message,
-        code: e.code,
-        status: e.response?.status,
-        data: e.response?.data,
-      });
-    }
-  }
-
-  // Email (admin/compliance)
-  if (ALERT_EMAIL) {
-    try {
-      if (!preparerSendGrid()) return;
-
-      await sgMail.send({
-        from: { email: ALERT_FROM, name: "PayNoval AML" },
-        to: ALERT_EMAIL,
-        subject: "[PayNoval AML ALERT] Transaction Suspect",
-        html: renderAmlAlertHtml(payload),
-        text: [
-          "Alerte AML PayNoval",
-          "",
-          `Résumé : ${payload.type || "Non spécifié"}`,
-          `Utilisateur : ${payload.user ? payload.user.email || payload.user.id : "Non spécifié"}`,
-          "Détails :",
-          JSON.stringify(payload, null, 2),
-        ].join("\n"),
-      });
-
-      logger.info("[AML-FRAUD-ALERT][email] sent", { to: ALERT_EMAIL });
-    } catch (e) {
-      logger.error("[AML-FRAUD-ALERT][email] fail", {
-        message: e.message,
-        code: e.code,
-      });
-    }
+  try {
+    sgMail.setApiKey(process.env.SENDGRID_API_KEY);
+    await sgMail.send({
+      from: { email: from, name: "PayNoval Alertes" },
+      to,
+      subject: `[PayNoval] ${title}`,
+      html: renderAlertHtml(fields, title),
+      text: renderAlertText(fields, title),
+    });
+  } catch (e) {
+    logger.error("[ALERTE][email] non envoyée", { type: fields.type, message: e.message, code: e.code });
   }
 }
 
-module.exports = { sendFraudAlert, renderAmlAlertHtml };
+/** Journal, webhook et e-mail — les mêmes champs nommés partout. Ne lève jamais. */
+async function sendAlert(payload, title) {
+  const fields = pickAlertFields(payload);
+
+  logger.error(`[ALERTE] ${title}`, fields);
+  await Promise.all([sendWebhook(fields, title), sendEmail(fields, title)]);
+}
+
+const sendFraudAlert = (payload = {}) => sendAlert(payload, "Alerte conformité (AML)");
+
+/** Argent : le prestataire et nous ne disons pas la même chose. */
+const sendMoneyAlert = (payload = {}) => sendAlert(payload, "Écart d'argent à traiter");
+
+module.exports = { sendFraudAlert, sendMoneyAlert, pickAlertFields, renderAlertHtml };

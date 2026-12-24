@@ -621,13 +621,8 @@ const {
   markFailed,
 } = require("../services/webhooks/webhookEventStore");
 
-const {
-  confirmCollection,
-  markCollectionSettled,
-} = require("../services/collections/collectionService");
-const {
-  notifyCagnotteParticipation,
-} = require("../services/collections/collectionNotifier");
+const { confirmCollection } = require("../services/collections/collectionService");
+const { announceCollection } = require("../services/collections/collectionAnnouncement");
 const { handleGuestRefundWebhook } = require("../services/cagnotte/guestRefund");
 const { guestRefundDeps } = require("../services/cagnotte/guestRefundRepo");
 
@@ -693,30 +688,17 @@ async function traiterCommeEncaissement(charge) {
     };
   }
 
-  if (outcome === "replay") {
+  // `conflict` : déjà alerté ; répondre 200 évite des réémissions sans fin.
+  if (outcome === "replay" || outcome === "conflict") {
     return {
       statusCode: 200,
-      body: { success: true, replayed: true, collection: intent.reference },
+      body: { success: true, replayed: outcome === "replay", collection: intent.reference },
     };
   }
 
   /* outcome === "succeeded" — l'argent est chez le prestataire. */
 
-  if (intent.purpose !== "cagnotte_participation") {
-    /**
-     * Table CLOSE. Un motif inconnu ne se devine pas : on ne saurait pas QUI
-     * prévenir, et l'encaissement resterait confirmé sans destinataire. Mieux
-     * vaut une erreur bruyante qu'un encaissement orphelin silencieux.
-     */
-    throw createError(
-      500,
-      `Encaissement confirmé de motif inconnu : ${intent.purpose}`
-    );
-  }
-
-  const annonce = await notifyCagnotteParticipation(intent);
-
-  await markCollectionSettled(conn, intent.reference, annonce.reference || "");
+  const annonce = await announceCollection(conn, intent);
 
   return {
     statusCode: 200,

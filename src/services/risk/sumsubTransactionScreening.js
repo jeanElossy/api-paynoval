@@ -78,11 +78,16 @@ function firstCountry(entity) {
   return Array.isArray(countries) && countries.length ? countries[0] : "";
 }
 
+/** Un dépôt ENTRE chez PayNoval ; déclaré « sortant », il faussait les règles de Sumsub. */
+function isDeposit(body) {
+  return str(body?.destination).toLowerCase() === "paynoval" && str(body?.funds).toLowerCase() !== "paynoval";
+}
+
 /**
  * Corps de la transaction soumise à Sumsub. PUR.
  * @returns {{ ok: true, body } | { ok: false, reason }}
  */
-function buildTransactionPayload({ txnId, externalUserId, recipient, amount, currency, phoneNumber, now = new Date() }) {
+function buildTransactionPayload({ txnId, externalUserId, recipient, amount, currency, phoneNumber, direction = "out", now = new Date() }) {
   const fullName = firstName(recipient);
   const value = Number(amount);
   const currencyCode = str(currency).toUpperCase();
@@ -115,7 +120,7 @@ function buildTransactionPayload({ txnId, externalUserId, recipient, amount, cur
         txnId: str(txnId),
         txnDate,
         type: "finance",
-        info: { direction: "out", amount: value, currencyType: "fiat", currencyCode },
+        info: { direction, amount: value, currencyType: "fiat", currencyCode },
         applicant: { externalUserId: str(externalUserId) },
         counterparty,
       },
@@ -163,6 +168,7 @@ async function screenWithSumsubTransactionMonitoring({ queries, input, applicant
     amount: input?.amount,
     currency: input?.currencyCode,
     phoneNumber: input?.phoneNumber,
+    direction: isDeposit(input?.body) ? "in" : "out",
   });
 
   if (!built.ok) {
@@ -186,7 +192,47 @@ async function screenWithSumsubTransactionMonitoring({ queries, input, applicant
   };
 }
 
+/**
+ * PAYEUR INVITÉ, SANS COMPTE (2026-12-24). Le criblage exigeait un dossier
+ * Sumsub que l'invité n'a pas : il rendait « à revoir », que personne ne lisait,
+ * et le paiement passait sans aucun contrôle. Sumsub accepte une opération pour
+ * une personne inconnue de lui (« Submit transaction for non-existing
+ * applicant ») : l'invité est criblé par son nom, avec un identifiant tiré de
+ * l'empreinte de son numéro — jamais le numéro lui-même.
+ */
+const GUEST_PATH = "/resources/applicants/-/kyt/txns/-/data";
+
+async function screenGuestPayerWithSumsub({ input, request, newTxnId = () => crypto.randomUUID() }) {
+  const payer = str(input?.user?.fullName);
+  const hash = accountHash(input?.phoneNumber);
+
+  const built = buildTransactionPayload({
+    txnId: `pnv-guest-${newTxnId()}`,
+    externalUserId: `guest-${(hash || crypto.createHash("sha256").update(`paynoval:guest:${payer}`).digest("hex")).slice(0, 40)}`,
+    recipient: { properties: { name: [payer], country: [str(input?.user?.country)] } },
+    amount: input?.amount,
+    currency: input?.currencyCode,
+    phoneNumber: input?.phoneNumber,
+  });
+  if (!built.ok) return { type: "sumsub_tm", checked: false, hits: [], reviewRequired: true, reason: built.reason };
+
+  const { data } = built.body;
+  const response = await request({
+    method: "POST",
+    path: GUEST_PATH,
+    body: {
+      ...data,
+      info: { ...data.info, direction: "in" },
+      applicant: { ...data.applicant, type: "individual", fullName: payer },
+    },
+  });
+
+  return { type: "sumsub_tm", checked: true, hits: [], ...decideFromSumsubTransaction(response) };
+}
+
 module.exports = {
+  GUEST_PATH,
+  screenGuestPayerWithSumsub,
   ALPHA3,
   alpha3Of,
   accountHash,

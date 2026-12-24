@@ -57,7 +57,7 @@ test("les transitions interdites par l'audit sont refusées", () => {
 
     assert.throws(
       () => assertTransition(from, to),
-      /Transition invalide/,
+      { status: 400, code: "TRANSITION_REFUSED" },
       `${from} -> ${to} devrait lever`
     );
   }
@@ -90,33 +90,25 @@ test("un remboursement est terminal", () => {
   }
 });
 
-test("les relances administratives sont déclarées, pas contournées", () => {
+test("la relance est retirée : une transaction close le reste (2026-12-24)", () => {
   /**
-   * `relaunchController` accepte pending/cancelled/locked/failed. Les quatre
-   * doivent exister dans la table, sinon le contrôleur retombe à écrire le
-   * statut en direct — ce qu'il faisait avant le correctif.
+   * Rien ne traitait une transaction « relancée ». Le client refait son
+   * virement ; les anciennes lignes peuvent seulement se fermer.
    */
   for (const from of ["pending", "cancelled", "locked", "failed"]) {
     assert.equal(
       canTransition(from, STATES.RELAUNCH),
-      true,
-      `${from} -> relaunch doit être déclarée dans ALLOWED`
+      false,
+      `${from} -> relaunch ne doit plus exister`
     );
   }
 });
 
-test("une relance ne mène jamais directement à confirmed", () => {
-  /**
-   * Garde-fou du flow interne : `assertConfirmable` appelle `assertTransition`,
-   * donc une transaction relancée doit repasser par `pending`. Le flow externe
-   * sortant, lui, autorise explicitement `relaunch` — c'est pourquoi la garde
-   * `reserveReleased` de `confirmTransaction` est indispensable de ce côté.
-   */
-  assert.equal(canTransition(STATES.RELAUNCH, STATES.CONFIRMED), false);
-  assert.equal(
-    canTransition(STATES.RELAUNCH, STATES.PENDING_CONFIRMATION),
-    true
-  );
+test("une ancienne relance ne peut que se fermer", () => {
+  assert.equal(canTransition(STATES.RELAUNCH, STATES.CANCELLED), true);
+  for (const to of [STATES.CONFIRMED, STATES.PENDING_CONFIRMATION, STATES.PROCESSING]) {
+    assert.equal(canTransition(STATES.RELAUNCH, to), false, to);
+  }
 });
 
 test("le verrouillage anti-brute-force est réversible mais ne saute pas d'étape", () => {
@@ -144,4 +136,19 @@ test("un statut inconnu n'ouvre aucune transition", () => {
     assert.equal(canTransition(null, target), false);
     assert.equal(canTransition(undefined, target), false);
   }
+});
+
+test("un refus se lit comme une phrase, sans nom d'état technique", () => {
+  const textOf = (from, to) => {
+    try {
+      assertTransition(from, to);
+    } catch (err) {
+      return err.message;
+    }
+    return assert.fail(`${from} -> ${to} devrait lever`);
+  };
+
+  assert.equal(textOf("confirmed", "confirmed"), "Ce virement est déjà confirmé.");
+  assert.equal(textOf("confirmed", "cancelled"), "Ce virement est déjà confirmé : il ne peut plus être annulé.");
+  for (const [from, to] of FORBIDDEN) assert.doesNotMatch(textOf(from, to), /->|confirmed|cancelled|pending/);
 });

@@ -40,7 +40,6 @@ const LEDGER = new RegExp(
   [
     "postDoubleEntry",
     "createLedgerEntry",
-    "postInternalPaymentEntries",
     "postCagnotteLotEntries",
     "postCagnotteVaultWithdrawalEntries",
     "postCagnotteClosureFeeEntries",

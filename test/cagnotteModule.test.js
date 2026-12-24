@@ -539,7 +539,7 @@ test("R-14/R-15 : le retrait débite la position AVANT de créditer le bénéfic
   const s = code("controllers/cagnotteVaultWithdrawalSettlementController.js");
   const tx = s.indexOf("runWithTransaction(session");
   const debit = s.indexOf("debitPosition(", tx);
-  const credit = s.indexOf("ensureWalletForUser({", tx);
+  const credit = s.indexOf("TxWalletBalance.credit(", tx);
 
   assert.notEqual(tx, -1);
   assert.ok(debit > tx, "le débit de position doit être DANS la transaction");

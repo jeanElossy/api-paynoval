@@ -12,7 +12,7 @@
  */
 
 const express = require("express");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const requireInternalAuth = require("../middleware/internalAuth");
 const controller = require("../controllers/transferClaimController");
 const { hashClaimToken } = require("../services/transferClaims/claimRules");
@@ -20,8 +20,8 @@ const { hashClaimToken } = require("../services/transferClaims/claimRules");
 const router = express.Router();
 
 const perLink = (name, max) =>
-  rateLimit({
-    name,
+  sharedRateLimit({
+    prefix: `rl:tx-core-${name}:`,
     windowMs: 10 * 60 * 1000,
     max,
     keyGenerator: (req) => `claim:${hashClaimToken(String(req.body?.token || ""))}`,

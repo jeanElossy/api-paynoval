@@ -29,9 +29,11 @@
 const { withCronLock } = require("../cronLock");
 const { WORKERS, declareWorker } = require("../workerMetrics");
 const { describeMonerails } = require("../../providers/monerails/monerailsClient");
+const { syncCollectionsOnce } = require("../collections/collectionSync");
 const {
   ACTIONS,
   SYNC_FLOWS,
+  UNSENT_PROVIDER_STATUSES,
   classifyCandidate,
   decideSyncAction,
   settlementPayloadFor,
@@ -44,7 +46,9 @@ try {
 } catch {}
 
 const JOB_NAME = "monerails-sync";
+/** Transactions lues par page, et pages par tour. */
 const DEFAULT_LIMIT = 100;
+const MAX_PAGES = 20;
 
 function defaultDeps() {
   const txModel = () => {
@@ -53,22 +57,34 @@ function defaultDeps() {
   };
 
   return {
-    async findCandidates(limit) {
+    async findCandidates(limit, afterId = null) {
       return txModel()
         .find({
           mode: "live",
-          status: "processing",
           flow: { $in: SYNC_FLOWS },
-          "metadata.execution.submittedAt": { $exists: true },
+          ...(afterId ? { _id: { $gt: afterId } } : {}),
+          $or: [
+            { status: "processing", "metadata.execution.submittedAt": { $exists: true } },
+            { status: "processing", "metadata.execution.inFlight": true },
+            {
+              status: { $in: ["pending", "processing"] },
+              providerStatus: { $in: [...UNSENT_PROVIDER_STATUSES] },
+              fundsReserved: true,
+              reserveReleased: { $ne: true },
+            },
+          ],
         })
-        .sort({ createdAt: 1 })
+        .sort({ _id: 1 })
         .limit(limit)
         .lean();
     },
 
     /** Écriture CONDITIONNELLE : rien si la transaction a changé d'état entre-temps. */
     async updateSyncState(transactionId, set) {
-      const res = await txModel().updateOne({ _id: transactionId, status: "processing" }, { $set: set });
+      const res = await txModel().updateOne(
+        { _id: transactionId, status: { $in: ["pending", "processing"] } },
+        { $set: set }
+      );
       return Number(res?.matchedCount ?? res?.n ?? 0) > 0;
     },
 
@@ -84,6 +100,8 @@ function defaultDeps() {
       return require("../transactions/handlers/submitExternalExecution").submitExternalExecution({
         req: null,
         transactionId,
+        // Peut reprendre un envoi abandonné par un processus mort (même clé).
+        resume: true,
       });
     },
 
@@ -156,6 +174,20 @@ async function applyDecision({ tx, candidate, decision, deps, now, bilan }) {
   }
 }
 
+/** Parcourt les candidats page par page, bornés par tour. */
+async function* eachCandidate(deps, limit) {
+  let afterId = null;
+
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const txs = await deps.findCandidates(limit, afterId);
+    yield* txs;
+    if (txs.length < limit) return;
+    afterId = txs[txs.length - 1]._id;
+  }
+
+  logger.error?.(`[monerails-sync] plus de ${MAX_PAGES * limit} ordres à relire en un tour : le reste attend le tour suivant`);
+}
+
 /** Un tour de reprise, sans verrou (le verrou est posé par `runMonerailsSyncOnce`). */
 async function syncMonerailsOnce({ deps = defaultDeps(), limit = DEFAULT_LIMIT } = {}) {
   const now = deps.now();
@@ -172,9 +204,11 @@ async function syncMonerailsOnce({ deps = defaultDeps(), limit = DEFAULT_LIMIT }
     liquidityHolds: 0,
   };
 
-  const txs = await deps.findCandidates(limit);
-
-  for (const tx of txs) {
+  /**
+   * TOUTES les pages, pas les 100 plus anciennes (2026-12-24) : cent ordres en
+   * attente longue suffisaient à ce que les suivants ne soient jamais relus.
+   */
+  for await (const tx of eachCandidate(deps, limit)) {
     const candidate = classifyCandidate(tx, now);
     if (!candidate) continue;
 
@@ -211,7 +245,16 @@ async function syncMonerailsOnce({ deps = defaultDeps(), limit = DEFAULT_LIMIT }
 
 async function runMonerailsSyncOnce(options = {}) {
   const ttlMs = Number(process.env.MONERAILS_SYNC_LOCK_TTL_MS || 10 * 60 * 1000);
-  return withCronLock(JOB_NAME, () => syncMonerailsOnce(options), { ttlMs });
+  return withCronLock(
+    JOB_NAME,
+    async () => {
+      const bilan = await syncMonerailsOnce(options);
+      // Paiements d'invités : aucune `Transaction`, donc jamais relus jusqu'ici.
+      const collections = await syncCollectionsOnce(options.collections);
+      return { ...bilan, collections };
+    },
+    { ttlMs }
+  );
 }
 
 /**

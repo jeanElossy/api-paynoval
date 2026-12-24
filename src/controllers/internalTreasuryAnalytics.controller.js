@@ -528,10 +528,19 @@ async function buildLedgerSection({ since, prevSince, filters, page, limit }) {
 /* Section « fees » — analytique des frais encaissés                           */
 /* -------------------------------------------------------------------------- */
 
-const FEE_BASE_MATCH = Object.freeze({
-  entryType: "FEE_REVENUE",
-  accountType: "TREASURY",
-});
+/** Le revenu ET ce qui en a été contre-passé par un remboursement (2026-12-24). */
+const revenueMatch = (entryType) =>
+  Object.freeze({
+    accountType: "TREASURY",
+    $or: [{ entryType }, { entryType: "REVERSAL", "metadata.reversedEntryType": entryType }],
+  });
+
+/** Un débit de trésorerie retire du revenu : l'écran montre le NET. */
+const REVENUE_AMOUNT = {
+  $cond: [{ $eq: ["$direction", "DEBIT"] }, { $multiply: [LEDGER_AMOUNT, -1] }, LEDGER_AMOUNT],
+};
+
+const FEE_BASE_MATCH = revenueMatch("FEE_REVENUE");
 
 async function revenueByCurrency(baseMatch, since) {
   const rows = await aggLedger([
@@ -539,7 +548,7 @@ async function revenueByCurrency(baseMatch, since) {
     {
       $group: {
         _id: "$currency",
-        amount: sumIf(IS_POSTED, LEDGER_AMOUNT),
+        amount: sumIf(IS_POSTED, REVENUE_AMOUNT),
         count: { $sum: 1 },
         postedCount: countIf(IS_POSTED),
         pendingCount: countIf(IS_PENDING),
@@ -580,11 +589,11 @@ async function revenuePeriodTotals(baseMatch, now) {
     {
       $group: {
         _id: "$currency",
-        monthAmount: { $sum: LEDGER_AMOUNT },
+        monthAmount: { $sum: REVENUE_AMOUNT },
         monthCount: { $sum: 1 },
         todayAmount: sumIf(
           { $gte: ["$createdAt", dayStart] },
-          LEDGER_AMOUNT
+          REVENUE_AMOUNT
         ),
         todayCount: countIf({ $gte: ["$createdAt", dayStart] }),
       },
@@ -614,7 +623,7 @@ async function revenueDailySeries(baseMatch, since, currency) {
     {
       $group: {
         _id: DAY_BUCKET,
-        amount: sumIf(IS_POSTED, LEDGER_AMOUNT),
+        amount: sumIf(IS_POSTED, REVENUE_AMOUNT),
         count: { $sum: 1 },
       },
     },
@@ -647,7 +656,7 @@ async function feesByFlow(since) {
           // additionnerait des XOF et des CAD dans le même `sourceAmount`.
           sourceCurrency: { $ifNull: ["$metadata.sourceCurrency", null] },
         },
-        amount: sumIf(IS_POSTED, LEDGER_AMOUNT),
+        amount: sumIf(IS_POSTED, REVENUE_AMOUNT),
         sourceAmount: sumIf(IS_POSTED, num0("$metadata.sourceAmount")),
         count: { $sum: 1 },
         postedCount: countIf(IS_POSTED),
@@ -731,10 +740,7 @@ async function buildFeesSection({ since, now }) {
 /* Section « fx » — analytique de la marge de change                           */
 /* -------------------------------------------------------------------------- */
 
-const FX_BASE_MATCH = Object.freeze({
-  entryType: "FX_REVENUE",
-  accountType: "TREASURY",
-});
+const FX_BASE_MATCH = revenueMatch("FX_REVENUE");
 
 /**
  * Corridors de change.
@@ -781,7 +787,7 @@ async function fxCorridors(since) {
           to: { $ifNull: ["$tx.currencyTarget", null] },
           treasuryCurrency: "$currency",
         },
-        margin: sumIf(IS_POSTED, LEDGER_AMOUNT),
+        margin: sumIf(IS_POSTED, REVENUE_AMOUNT),
         marginInDestination: sumIf(IS_POSTED, num0("$metadata.sourceAmount")),
         destinationCurrency: { $first: "$metadata.sourceCurrency" },
         volumeSource: sumIf(IS_POSTED, num0("$tx.amountSource")),

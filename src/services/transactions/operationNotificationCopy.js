@@ -67,6 +67,7 @@ const STAGES = Object.freeze({
   initiated: "pending",
   pending: "pending",
   processing: "pending",
+  review_approved: "pending",
   confirmed: "succeeded",
   completed: "succeeded",
   failed: "failed",
@@ -414,6 +415,11 @@ function buildHolderMessage({
 
   if (operation === "TRANSFER") {
     const to = beneficiary || method ? ` vers ${beneficiary || method}` : "";
+
+    if (String(status) === "review_approved") {
+      const claim = awaitingClaim ? " Le destinataire reçoit un lien par SMS pour l'accepter." : "";
+      return { type, title: "Transfert validé", message: `Votre transfert${of}${to} est validé et reprend son cours.${claim}${ref}` };
+    }
 
     if (String(status) === "initiated") {
       const claim = awaitingClaim ? " Le destinataire a reçu un lien par SMS pour l'accepter." : "";

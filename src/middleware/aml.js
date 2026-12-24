@@ -185,6 +185,17 @@ function maskSensitive(obj) {
   return out;
 }
 
+/**
+ * Détail d'une alerte, avec son CODE. La page conformité devinait le code dans la
+ * phrase de `flagReason` : 8 motifs sur 11 n'y figuraient pas, et l'alerte
+ * n'apparaissait nulle part. Les champs `code` du client sont écartés : une
+ * requête ne choisit pas comment elle est classée.
+ */
+function alertDetails(body, complianceCode, extra = {}) {
+  const { code: _code, complianceCode: _claimed, ...rest } = body || {};
+  return { ...maskSensitive({ ...rest, ...extra }), complianceCode };
+}
+
 function parseAmount(v) {
   if (v == null) return 0;
 
@@ -484,6 +495,9 @@ function resolveTargetIdentifiers(body = {}) {
     recipientInfo.name,
     recipientInfo.accountHolderName,
     recipientInfo.holder,
+    body.beneficiary?.name,
+    body.beneficiary?.cardHolder,
+    body.interacRecipient?.name,
   ].filter(Boolean);
 
   return {
@@ -750,6 +764,22 @@ async function runSanctionsScreening({
   }
 }
 
+/**
+ * LE CLIENT N'APPREND PAS QUEL CONTRÔLE L'A ARRÊTÉ (2026-12-24).
+ *
+ * « Bénéficiaire sur liste de surveillance », un code `BLACKLISTED_PHONE`, un
+ * score : autant d'indications pour contourner le contrôle, et une divulgation
+ * interdite en lutte anti-blanchiment. Comme Revolut et Wise : une seule phrase,
+ * un seul code. Le motif exact est au journal AML, pour l'équipe.
+ */
+function refuseNeutrally(res) {
+  return res.status(403).json({
+    success: false,
+    error: "Cette opération ne peut pas être réalisée. Contactez l'assistance si vous avez besoin d'aide.",
+    code: "OPERATION_NOT_ALLOWED",
+  });
+}
+
 /* -------------------------------------------------------------------------- */
 /* Middleware AML                                                             */
 /* -------------------------------------------------------------------------- */
@@ -765,7 +795,8 @@ module.exports = async function amlMiddleware(req, res, next) {
   const destinationCountryISO = resolveDestinationCountryISO(req);
 
   const amount = parseAmount(
-    body.amountSource ?? body.amount ?? body.money?.source?.amount
+    // MÊME ordre que le moteur : on juge le montant qui partira.
+    body.amount ?? body.amountSource ?? body.money?.source?.amount
   );
 
   const currencyCode = resolveCurrencyCode(req);
@@ -917,7 +948,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "PEP_SANCTIONED"),
         flagged: true,
         flagReason: pepStatus.reason,
         ip: req.ip,
@@ -930,12 +961,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         reason: pepStatus.reason,
       });
 
-      return res.status(403).json({
-        success: false,
-        error:
-          "Impossible d’effectuer la transaction : bénéficiaire sur liste de surveillance.",
-        code: "PEP_SANCTIONED",
-      });
+      return refuseNeutrally(res);
     }
 
     /**
@@ -974,8 +1000,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive({
-          ...body,
+        details: alertDetails(body, "SANCTIONS_SCREENING_BLOCKED", {
           sanctionsScreening: {
             reason: sanctionsScreening.reason,
             maxScore: sanctionsScreening.maxScore,
@@ -995,12 +1020,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         hits: sanctionsScreening.hits?.slice?.(0, 3) || [],
       });
 
-      return res.status(403).json({
-        success: false,
-        error:
-          "Transaction bloquée pour vérification conformité. Veuillez contacter le support.",
-        code: "SANCTIONS_SCREENING_BLOCKED",
-      });
+      return refuseNeutrally(res);
     }
 
     if (sanctionsScreening.reviewRequired) {
@@ -1018,8 +1038,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive({
-          ...body,
+        details: alertDetails(body, "COMPLIANCE_REVIEW_REQUIRED", {
           sanctionsScreening: {
             reason: sanctionsScreening.reason,
             maxScore: sanctionsScreening.maxScore,
@@ -1039,12 +1058,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         hits: sanctionsScreening.hits?.slice?.(0, 3) || [],
       });
 
-      return res.status(428).json({
-        success: false,
-        error:
-          "Transaction mise en attente pour revue conformité. Notre équipe vérifiera votre opération.",
-        code: "COMPLIANCE_REVIEW_REQUIRED",
-      });
+      return refuseNeutrally(res);
     }
 
     const blacklistHit = findBlacklistHit({
@@ -1070,8 +1084,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive({
-          ...body,
+        details: alertDetails(body, blacklistHit.code, {
           blacklistHit: {
             field: blacklistHit.field,
             code: blacklistHit.code,
@@ -1090,11 +1103,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         code: blacklistHit.code,
       });
 
-      return res.status(403).json({
-        success: false,
-        error: "Transaction interdite : restriction conformité (AML).",
-        code: blacklistHit.code || "BLACKLISTED",
-      });
+      return refuseNeutrally(res);
     }
 
     if (destinationCountryISO && RISKY_COUNTRIES_ISO.has(destinationCountryISO)) {
@@ -1112,7 +1121,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "RISKY_COUNTRY"),
         flagged: true,
         flagReason: "Pays à risque",
         ip: req.ip,
@@ -1125,14 +1134,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         country: destinationCountryISO,
       });
 
-      return res.status(403).json({
-        success: false,
-        error: "Transaction bloquée : pays de destination non autorisé.",
-        code: "RISKY_COUNTRY",
-        details: {
-          country: destinationCountryISO,
-        },
-      });
+      return refuseNeutrally(res);
     }
 
     /**
@@ -1197,7 +1199,6 @@ module.exports = async function amlMiddleware(req, res, next) {
     }
 
     const singleTxLimit = limitCheck.view.perTransaction;
-    const dailyLimit = limitCheck.view.daily.limit;
 
     if (!limitCheck.allowed) {
       const refusal = describeLimitRefusal(limitCheck, currencySymbol);
@@ -1219,7 +1220,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, limitCheck.code),
         flagged: true,
         flagReason: `${limitCheck.code} (${amount} ; plafond ${limitCheck.limit}, reste ${limitCheck.remaining} ${currencyCode})`,
         ip: req.ip,
@@ -1276,76 +1277,14 @@ module.exports = async function amlMiddleware(req, res, next) {
       });
     }
 
-    const userQuestions = Array.isArray(user.securityQuestions)
-      ? user.securityQuestions
-      : [];
-
-    const needAmlChallenge =
-      typeof amount === "number" &&
-      amount >= dailyLimit * 0.9 &&
-      userQuestions.length > 0;
-
-    if (needAmlChallenge) {
-      const amlQ = body.amlSecurityQuestion;
-      const amlA = body.amlSecurityAnswer;
-
-      if (!amlQ || !amlA) {
-        const qIdx = Math.floor(Math.random() * userQuestions.length);
-
-        return res.status(428).json({
-          success: false,
-          error: "AML_SECURITY_CHALLENGE",
-          code: "AML_SECURITY_CHALLENGE",
-          need_security_answer: true,
-          amlSecurityQuestion: userQuestions[qIdx].question,
-        });
-      }
-
-      const idx = userQuestions.findIndex((q) => q.question === amlQ);
-
-      if (idx === -1) {
-        return res.status(403).json({
-          success: false,
-          error: "Question AML inconnue.",
-          code: "AML_QUESTION_UNKNOWN",
-        });
-      }
-
-      const ok =
-        String(userQuestions[idx].answer || "").trim().toLowerCase() ===
-        String(amlA || "").trim().toLowerCase();
-
-      if (!ok) {
-        logger.warn("[AML] Réponse AML incorrecte", {
-          userId,
-        });
-
-        await logTransaction({
-          userId,
-          type: "initiate",
-          provider,
-          amount,
-          currency: currencyCode,
-          toEmail,
-          details: maskSensitive(body),
-          flagged: true,
-          flagReason: "AML Sécurité question échouée",
-          ip: req.ip,
-        });
-
-        await safeSendFraudAlert({
-          user,
-          type: "aml_security_failed",
-          provider,
-        });
-
-        return res.status(403).json({
-          success: false,
-          error: "Réponse AML incorrecte.",
-          code: "AML_SECURITY_FAILED",
-        });
-      }
-    }
+    /**
+     * Le défi par question secrète a été RETIRÉ (2026-12-24). Les réponses sont
+     * hachées depuis septembre et n'arrivent jamais ici : la comparaison en
+     * clair refusait TOUT paiement proche du plafond. Une question secrète n'est
+     * d'ailleurs plus une authentification forte. Ce que Revolut et N26 exigent
+     * est déjà en place, bien avant 90 % du plafond : la signature de l'appareil
+     * et le code au paiement (`services/security/paymentCode.js`).
+     */
 
     if (stats && Number(stats.lastHour || 0) > 10) {
       logger.warn("[AML] Volume suspect sur 1h", {
@@ -1361,7 +1300,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "AML_RATE_LIMIT_1H"),
         flagged: true,
         flagReason: "Volume élevé 1h",
         ip: req.ip,
@@ -1376,11 +1315,8 @@ module.exports = async function amlMiddleware(req, res, next) {
 
       return res.status(403).json({
         success: false,
-        error: "Trop de transactions sur 1h, vérification requise.",
+        error: "Trop d'opérations en peu de temps. Réessayez plus tard.",
         code: "AML_RATE_LIMIT_1H",
-        details: {
-          count: stats.lastHour,
-        },
       });
     }
 
@@ -1400,7 +1336,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "AML_STRUCTURING"),
         flagged: true,
         flagReason: "Pattern structuring",
         ip: req.ip,
@@ -1413,14 +1349,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         count: stats.sameDestShortTime,
       });
 
-      return res.status(403).json({
-        success: false,
-        error: "Activité inhabituelle détectée. Vérification requise.",
-        code: "AML_STRUCTURING",
-        details: {
-          count: stats.sameDestShortTime,
-        },
-      });
+      return refuseNeutrally(res);
     }
 
     /**
@@ -1447,7 +1376,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "CURRENCY_NOT_ALLOWED"),
         flagged: true,
         flagReason: "Devise interdite Stripe",
         ip: req.ip,
@@ -1564,7 +1493,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "AML_RISK_BLOCK"),
         flagged: true,
         flagReason: `Risque bloquant : ${riskExplanation}`,
         ip: req.ip,
@@ -1577,13 +1506,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         score: riskVerdict.score,
       });
 
-      return res.status(403).json({
-        success: false,
-        error:
-          "Transaction bloquée pour vérification supplémentaire (sécurité renforcée).",
-        code: "AML_RISK_BLOCK",
-        details: { score: riskVerdict.score },
-      });
+      return refuseNeutrally(res);
     }
 
     if (riskVerdict.band === "review") {
@@ -1608,7 +1531,7 @@ module.exports = async function amlMiddleware(req, res, next) {
         amount,
         currency: currencyCode,
         toEmail,
-        details: maskSensitive(body),
+        details: alertDetails(body, "AML_MANUAL_REVIEW"),
         flagged: true,
         flagReason: `Revue manuelle : ${riskExplanation}`,
         ip: req.ip,

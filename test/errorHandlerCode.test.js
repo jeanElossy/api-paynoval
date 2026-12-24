@@ -134,18 +134,18 @@ test("an unreadable lock end is never sent", () => {
 
 test("confirm: the counted wrong answer sends the attempts left", () => {
   const src = confirmSource();
-  const start = src.indexOf("async function registerFailedAttempt(");
+  const start = src.indexOf("async function rejectAttempt(");
   assert.ok(start > -1);
   const body = src.slice(start, src.indexOf("\n}\n", start));
-  assert.match(body, /code: "SECURITY_ANSWER_INVALID", attemptsLeft: MAX_CONFIRM_ATTEMPTS - attemptCount/);
-  assert.match(body, /code: "TRANSACTION_LOCKED", lockedUntil, attemptsLeft: 0/);
+  assert.match(body, /code: "SECURITY_ANSWER_INVALID",\s*attemptsLeft: plan\.attemptsLeft/);
+  assert.match(body, /code: "TRANSACTION_LOCKED",\s*lockedUntil: plan\.lockedUntil,\s*attemptsLeft: 0/);
 });
 
 test("confirm: every 423 and 410 carries its code", () => {
   const src = confirmSource();
   const locks = [...src.matchAll(/createError\(\s*423,[\s\S]*?\)\s*;/g)].map((m) => m[0]);
   assert.ok(locks.length >= 2, `found ${locks.length}`);
-  for (const call of locks) assert.match(call, /code: "TRANSACTION_LOCKED", lockedUntil/);
+  for (const call of locks) assert.match(call, /code: "TRANSACTION_(LOCKED|ATTEMPTS_EXHAUSTED)",\s*lockedUntil/);
   const gone = [...src.matchAll(/createError\(\s*410,[\s\S]*?\)\s*;/g)].map((m) => m[0]);
   assert.ok(gone.length >= 2, `found ${gone.length}`);
   for (const call of gone) assert.match(call, /code: "TRANSACTION_(EXPIRED|NOT_CONFIRMABLE)"/);

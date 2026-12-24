@@ -243,7 +243,7 @@ function buildReceiverAmount(tx) {
  * le destinataire, qui vient de se tromper, a déjà reçu le refus à l'écran ;
  * il recevait en plus « La transaction … a changé de statut: locked ».
  */
-const SENDER_ONLY_EVENTS = new Set(["claim_locked", "locked"]);
+const SENDER_ONLY_EVENTS = new Set(["claim_locked", "claim_rejected", "locked"]);
 
 function buildMessages(status, ctx) {
   const {
@@ -289,6 +289,21 @@ function buildMessages(status, ctx) {
     };
   }
 
+  if (status === "refunded") {
+    return {
+      sender: {
+        type: "transaction_refunded",
+        title: "Transfert remboursé",
+        message: `Votre transfert de ${senderPretty} vers ${receiverName} vous a été remboursé en totalité. Référence: ${reference}.`,
+      },
+      receiver: {
+        type: "transaction_refunded",
+        title: "Transfert repris",
+        message: `Le transfert de ${receiverPretty} reçu de ${senderName} a été repris par PayNoval et rendu à l'expéditeur. Référence: ${reference}.`,
+      },
+    };
+  }
+
   if (status === "cancelled") {
     return {
       sender: {
@@ -309,6 +324,21 @@ function buildMessages(status, ctx) {
    * L'expéditeur est prévenu quand son lien est bloqué : trop d'essais faux
    * sur la réponse ou le code, peut-être une tentative de fraude.
    */
+  if (status === "review_approved") {
+    return {
+      sender: {
+        type: "transaction_review_approved",
+        title: "Transfert validé",
+        message: `Votre transfert de ${senderPretty} vers ${receiverName} est validé : le destinataire peut maintenant le confirmer. Référence: ${reference}.`,
+      },
+      receiver: {
+        type: "transaction_review_approved",
+        title: "Transfert en attente",
+        message: `Un transfert de ${receiverPretty} de ${senderName} vous attend. Référence: ${reference}.`,
+      },
+    };
+  }
+
   if (status === "claim_locked") {
     return {
       sender: {
@@ -326,6 +356,17 @@ function buildMessages(status, ctx) {
    * locked »), aux deux parties. L'expéditeur seul, avec ce qu'il peut faire :
    * les fonds restent réservés, et un transfert bloqué s'annule.
    */
+  if (status === "claim_rejected") {
+    return {
+      sender: {
+        type: "transaction_claim_rejected",
+        title: "Destinataire non confirmé",
+        message: `Le destinataire de votre transfert de ${senderPretty} n'a pas pu confirmer son identité. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
+      },
+      receiver: null,
+    };
+  }
+
   if (status === "locked") {
     return {
       sender: {
@@ -755,7 +796,10 @@ async function notifyHolder({ tx, status, role, sessOpts, scope }) {
       money.cancellationFee !== null && sourceCurrency
         ? formatAmount(money.cancellationFee, sourceCurrency)
         : "",
-    awaitingClaim: String(tx?.providerStatus || "") === "AWAITING_RECIPIENT_CLAIM",
+    // En revue, le lien n'est PAS parti : ne pas annoncer le contraire.
+    awaitingClaim:
+      String(tx?.providerStatus || "") === "AWAITING_RECIPIENT_CLAIM" &&
+      String(tx?.status || "") !== "pending_review",
   });
 
   /**
@@ -890,7 +934,12 @@ async function notifyTransactionEvent(
      * un portefeuille ou une carte n'a pas de compte destinataire, et l'arrêt
      * ci-dessous faisait taire aussi l'expéditeur.
      */
-    const senderOnly = SENDER_ONLY_EVENTS.has(status);
+    /**
+     * `options.senderOnly` (2026-12-24) : un virement en revue n'est pas annoncé
+     * à son destinataire — il ne peut rien en faire, et il apprendrait que
+     * l'expéditeur est examiné. Il est prévenu à l'approbation.
+     */
+    const senderOnly = SENDER_ONLY_EVENTS.has(status) || options?.senderOnly === true;
 
     /**
      * ══════════════════════════════════════════════════════════════════════

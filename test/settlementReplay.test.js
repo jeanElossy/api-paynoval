@@ -210,16 +210,12 @@ test("on marque APRÈS le règlement, jamais avant", () => {
   assert.ok(iReglement < iMarque);
 });
 
-test("le worker de rejeu est DÉSACTIVÉ par défaut", () => {
-  /**
-   * Un travail de fond qui déplace de l'argent ne s'allume pas tout seul au
-   * premier déploiement. C'est la propriété la plus importante du fichier.
-   */
-  assert.match(
-    REJEU,
-    /SETTLEMENT_REPLAY_WORKER \?\? "false"/,
-    "le défaut doit être `false`, pas `true`"
-  );
+test("le rejeu suit le rail réel, et l'interrupteur garde le dernier mot", () => {
+  const { replayDisabledReason } = require("../src/services/settlement/settlementReplay");
+
+  assert.match(replayDisabledReason({}), /aucun rail réel/);
+  assert.equal(replayDisabledReason({ SETTLEMENT_REPLAY_WORKER: "true" }), null);
+  assert.equal(replayDisabledReason({ SETTLEMENT_REPLAY_WORKER: "false" }), "SETTLEMENT_REPLAY_WORKER=false");
 });
 
 test("le rejeu tourne sous verrou distribué", () => {

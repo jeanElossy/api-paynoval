@@ -1,5 +1,7 @@
 "use strict";
 
+const mongoose = require("mongoose");
+
 /**
  * ============================================================================
  * LECTURE DE LA RÉFÉRENCE CLIENT — bornée, mise en cache, jamais bloquante
@@ -77,6 +79,9 @@ function cacheKey(userId, currencyIso) {
  * @param {Function} [deps.now]
  * @param {object} [deps.config]
  */
+const toObjectId = (value) =>
+  mongoose.isValidObjectId(value) ? new mongoose.Types.ObjectId(String(value)) : String(value);
+
 function createBaselineStore({
   redisClient = null,
   resolveModel,
@@ -144,7 +149,9 @@ function createBaselineStore({
     const depuis = new Date(now() - cfg.lookbackDays * 24 * 60 * 60 * 1000);
 
     const match = {
-      sender: String(userId),
+      // Une agrégation ne convertit rien : un texte ne trouvait AUCUN envoi, et
+      // l'habitude du client était « inconnue » pour tout le monde (2026-12-24).
+      sender: toObjectId(userId),
       createdAt: { $gte: depuis },
       status: { $in: [...BASELINE_STATUSES] },
     };

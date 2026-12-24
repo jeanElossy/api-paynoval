@@ -114,11 +114,12 @@ test("versement Monerails : l'ordre réseau n'est émis que par l'adaptateur", (
   assert.deepEqual(filesCalling(/\.createPayout\s*\(/), ["providers/mobilemoney/monerailsAdapter.js"]);
 });
 
-test("versement : `adapter.payout(` n'est appelé que par les deux exécuteurs et le remboursement invité", () => {
+test("versement : un ordre ne part que des exécuteurs et du remboursement invité", () => {
   // Les exécuteurs ne sont atteints que par `submitExternalExecution`, qui refuse
   // un transfert non réclamé ; le remboursement invité est réservé à l'admin.
   // Un NOUVEL appelant doit être ajouté ici en connaissance de cause.
-  assert.deepEqual(filesCalling(/\badapter\.payout\s*\(/), [
+  // Les exécuteurs passent par `sendToProvider` (issue incertaine ≠ refus).
+  assert.deepEqual(filesCalling(/\badapter\.payout\s*\(|\bsendToProvider\(adapter, "payout"/), [
     "services/cagnotte/guestRefund.js",
     "services/transactions/providers/cardExecutor.js",
     // Interac (2026-12-16) : RETRAIT vers ses propres coordonnées vérifiées, jamais un tiers.
@@ -132,8 +133,8 @@ test("transfert vers un tiers : aucun versement tant que le destinataire n'a pas
     path.join(SRC, "services/transactions/handlers/submitExternalExecution.js"),
     "utf8"
   );
-  const guard = src.indexOf('if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM")');
-  const execute = src.indexOf("await resolved.execute(");
+  const guard = src.indexOf('if (current.providerStatus === "AWAITING_RECIPIENT_CLAIM")');
+  const execute = src.indexOf("await callProvider(");
   assert.ok(guard > 0 && execute > guard, "le verrou de réclamation doit précéder l'appel prestataire");
 });
 

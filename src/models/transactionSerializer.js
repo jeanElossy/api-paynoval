@@ -177,7 +177,74 @@ function toPublicTransaction(doc) {
   return serializeTransaction({ ...doc });
 }
 
+/**
+ * Champs qui appartiennent à PayNoval, pas au client : tarification détaillée,
+ * revenus, trésorerie, score de risque, repères des travaux de fond, notes de
+ * l'équipe. Le back-office les lit par ses propres routes.
+ */
+const INTERNAL_FIELDS = Object.freeze([
+  "pricingSnapshot",
+  "pricingRuleApplied",
+  "pricingFxRuleApplied",
+  "feeSnapshot",
+  "feeActual",
+  "feeId",
+  "treasuryRevenue",
+  "treasuryRevenueCredited",
+  "treasuryRevenueCreditedAt",
+  "treasuryUserId",
+  "treasurySystemType",
+  "treasuryLabel",
+  "cancellationFeeId",
+  "amlSnapshot",
+  "amlStatus",
+  "riskScore",
+  "riskReasons",
+  "reviewReason",
+  "adminNote",
+  "reassignedAt",
+  "archivedBy",
+  "relaunchedAt",
+  "relaunchedBy",
+  "relaunchCount",
+  "autoCancelLockAt",
+  "autoCancelWorkerId",
+  "lastAutoCancelError",
+  "excludedFromUsage",
+  "idempotencyKey",
+  "requestId",
+  "referralSnapshot",
+  "settlement",
+]);
+
+/** Repères internes rangés dans `meta` / `metadata`. */
+const INTERNAL_META = /treasury|pricing|quote|risk|aml|execution|monerailsSync|eligibility|corridorLock|requestSnapshot|providerAttempt/i;
+
+const cleanMeta = (value) =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => !INTERNAL_META.test(key)))
+    : value;
+
+/**
+ * Transaction telle que SON PROPRIÉTAIRE la reçoit (2026-12-24).
+ *
+ * `serializeTransaction` retire les secrets ; il laissait partir la marge de
+ * change, le revenu de trésorerie et le score de risque — ce dernier apprend à
+ * un fraudeur où passe la limite. Revolut et Wise ne rendent que le prix payé,
+ * le montant reçu et l'état.
+ */
+function toClientTransaction(doc) {
+  if (!doc || typeof doc !== "object") return doc;
+  const tx = serializeTransaction({ ...doc });
+  for (const field of INTERNAL_FIELDS) delete tx[field];
+  if (tx.meta) tx.meta = cleanMeta(tx.meta);
+  if (tx.metadata) tx.metadata = cleanMeta(tx.metadata);
+  return tx;
+}
+
 module.exports = {
+  toClientTransaction,
+  INTERNAL_FIELDS,
   serializeTransaction,
   toPublicTransaction,
   SECRET_FIELDS,

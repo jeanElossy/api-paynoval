@@ -420,6 +420,35 @@ function computeCrossRateFromTable(fromCur, toCur, crossTable) {
   return rTo / rFrom;
 }
 
+const FX_MAX_JUMP = Math.max(0.01, Number(process.env.FX_MAX_JUMP_PERCENT || 15) / 100);
+const FX_JUMP_REFERENCE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const PEG_TOLERANCE = 0.02;
+
+/**
+ * Taux ABERRANT ⇒ refus (2026-12-24). PUR.
+ *
+ * Le fournisseur était cru sur parole : une table erronée (virgule déplacée,
+ * paire inversée) tarifait aussitôt des envois réels. Deux repères : la parité
+ * fixe euro / franc CFA, et le dernier taux connu de moins de sept jours. Wise
+ * et Revolut suspendent de même une paire qui saute, et la rouvrent à la main —
+ * ici, en posant un taux actif dans l'administration, qui passe avant celui-ci.
+ *
+ * @returns {string|null} le motif du refus, ou `null`
+ */
+function implausibleRate({ rate, peg = null, reference = null, referenceAt = null, now = Date.now() }) {
+  const gap = (base) => Math.abs(rate / base - 1);
+
+  if (Number.isFinite(peg) && peg > 0) {
+    return gap(peg) > PEG_TOLERANCE ? `écart de ${(gap(peg) * 100).toFixed(1)} % avec la parité fixe` : null;
+  }
+
+  const base = Number(reference);
+  const at = new Date(referenceAt || 0).getTime();
+  if (!Number.isFinite(base) || base <= 0 || !(now - at <= FX_JUMP_REFERENCE_MAX_AGE_MS)) return null;
+
+  return gap(base) > FX_MAX_JUMP ? `saut de ${(gap(base) * 100).toFixed(1)} % depuis le dernier taux connu` : null;
+}
+
 async function fetchLiveRate(fromCur, toCur) {
   if (fromCur === toCur) {
     return {
@@ -518,6 +547,24 @@ async function fetchLiveRate(fromCur, toCur) {
       );
       e.status = 503;
       e.code = "FX_RATE_STALE";
+      throw e;
+    }
+
+    const previous = await getSnapshotFromDb(fromCur, toCur);
+    const refus = implausibleRate({
+      rate,
+      peg: pegRate(fromCur, toCur),
+      reference: previous?.rate,
+      referenceAt: previous?.updatedAt,
+    });
+    if (refus) {
+      console.error(
+        `❌ [FX] taux ${fromCur}→${toCur} ÉCARTÉ : ${refus} (${rate}). CONSÉQUENCE : ` +
+          "le dernier taux sûr de moins de 24 h sert, sinon les devis de cette paire sont refusés."
+      );
+      const e = new Error(`Taux ${fromCur}→${toCur} invraisemblable : aucun taux n'est appliqué.`);
+      e.status = 503;
+      e.code = "FX_RATE_ABERRANT";
       throw e;
     }
 
@@ -706,6 +753,7 @@ async function getSupportedCurrencies() {
 }
 
 module.exports = {
+  implausibleRate,
   getExchangeRate,
   getEffectiveExchangeRate,
   getSupportedCurrencies,

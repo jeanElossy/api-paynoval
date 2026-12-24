@@ -1,5 +1,6 @@
 "use strict";
 
+const logger = require("../utils/logger");
 const { listInternal } = require("../services/transactions/handlers/listInternal");
 const { getTransactionController } = require("../services/transactions/handlers/getTransaction");
 const { initiateInternal } = require("../services/transactions/handlers/initiateInternal");
@@ -21,39 +22,30 @@ const {
   settleExternalTransactionWebhook,
 } = require("../services/transactions/handlers/providerWebhookTransactions");
 
-function safeLog(level, message, meta = {}) {
-  try {
-    const line = `${message} ${JSON.stringify(meta || {})}`;
-    if (level === "error") return console.error(line);
-    if (level === "warn") return console.warn(line);
-    console.log(line);
-  } catch {
-    console.log(message);
-  }
-}
-
+/**
+ * Trace d'appel : qui, quoi, sur quelle transaction — jamais le corps, la
+ * requête ni l'adresse IP (règle B.4, 2026-12-24). Un refus attendu (4xx) est
+ * un avertissement ; seule une panne porte sa pile.
+ */
 function wrapController(name, handler) {
   return async (req, res, next) => {
-    try {
-      safeLog("info", `[TX Controller] ${name} called`, {
-        params: req?.params || {},
-        query: req?.query || {},
-        body: req?.body || {},
-        userId: req?.user?.id || req?.user?._id || null,
-        ip: req?.ip || null,
-      });
+    const context = {
+      controller: name,
+      requestId: req?.requestId || req?.id || null,
+      transactionId: req?.params?.id || null,
+      userId: String(req?.user?.id || req?.user?._id || "") || null,
+    };
 
+    try {
       return await handler(req, res, next);
     } catch (err) {
-      safeLog("error", `[TX Controller] ${name} failed`, {
+      const status = err?.status || err?.statusCode || err?.response?.status || 500;
+      logger[status >= 500 ? "error" : "warn"]?.("[TX Controller] échec", {
+        ...context,
+        status,
+        code: err?.code || null,
         message: err?.message,
-        status: err?.status || err?.statusCode || err?.response?.status || 500,
-        stack: err?.stack,
-        params: req?.params || {},
-        query: req?.query || {},
-        body: req?.body || {},
-        userId: req?.user?.id || req?.user?._id || null,
-        ip: req?.ip || null,
+        ...(status >= 500 ? { stack: err?.stack } : {}),
       });
       return next(err);
     }

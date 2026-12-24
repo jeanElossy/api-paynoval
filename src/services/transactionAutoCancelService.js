@@ -12,15 +12,13 @@ try {
 
 const runtime = require("./transactions/shared/runtime");
 const { WORKERS, declareWorker } = require("./workerMetrics");
-const TxWalletBalanceFactory = require("../models/TxWalletBalance");
-const { requireMode } = require("../utils/accountMode");
-const { releaseSenderReserve } = require("./ledgerService");
+const { publishDomainEvent } = require("./events/publisher");
+const { releaseHeldReserve } = require("./transactions/shared/heldReserve");
 
 const {
   AUTO_CANCELLABLE_STATUSES,
-  normalizeStatus,
-  isFinalTransactionStatus,
-  isAutoCancellableStatus,
+  INBOUND_FLOWS,
+  expiryStatusFor,
   getAutoCancelAfterDays,
   getAutoCancelReason,
 } = require("./transactions/shared/autoCancelPolicy");
@@ -58,24 +56,6 @@ const LOCK_TTL_MS = Math.max(
   Number(process.env.TX_AUTO_CANCEL_LOCK_TTL_MS || 10 * 60 * 1000)
 );
 
-const AUTO_CANCELLABLE_MONGO_STATUSES = Array.from(
-  new Set([
-    ...(AUTO_CANCELLABLE_STATUSES
-      ? Array.from(AUTO_CANCELLABLE_STATUSES)
-      : []),
-
-    "pending",
-    "pendingreview",
-    "pending_review",
-    "pendingValidation",
-    "pending_validation",
-    "processing",
-    "initiated",
-    "awaiting_validation",
-    "awaiting_confirmation",
-  ])
-);
-
 function buildWorkerId() {
   return `${os.hostname()}:${process.pid}:${crypto
     .randomBytes(4)
@@ -88,13 +68,6 @@ function getTransactionModel() {
   }
 
   return runtime.Transaction;
-}
-
-function getWalletBalanceModel() {
-  if (runtime.TxWalletBalance) return runtime.TxWalletBalance;
-  if (runtime.WalletBalance) return runtime.WalletBalance;
-
-  return TxWalletBalanceFactory();
 }
 
 function getSessionOptions(session) {
@@ -175,61 +148,35 @@ function resolveReservedAmount(tx = {}) {
   );
 }
 
-function resolveSenderId(tx = {}) {
-  return String(tx.sender || tx.userId || tx.ownerUserId || "").trim();
-}
-
-function isLocalAutoCancellableStatus(status) {
-  const normalized = normalizeStatus(status);
-
-  if (isAutoCancellableStatus(normalized)) return true;
-
-  return normalized === "pending_review" || normalized === "pendingreview";
-}
-
-function isTxEligibleForAutoCancel(tx = {}) {
-  const status = normalizeStatus(tx.status);
-
-  if (!isLocalAutoCancellableStatus(status)) return false;
-  if (isFinalTransactionStatus(status)) return false;
-
-  if (tx.autoCancelledAt) return false;
-  if (tx.fundsCaptured === true) return false;
-  if (tx.beneficiaryCredited === true) return false;
-
-  return ![
-    "confirmed",
-    "completed",
-    "cancelled",
-    "canceled",
-    "failed",
-    "refunded",
-    "reversed",
-  ].includes(status);
-}
-
-function buildExpiredQuery() {
-  const now = new Date();
-
-  const fallbackCreatedBefore = new Date(
-    Date.now() - getAutoCancelAfterDays() * 24 * 60 * 60 * 1000
-  );
+/**
+ * Présélection en base ; le verdict appartient à `expiryStatusFor`, rejugé sur
+ * le document relu sous session.
+ */
+function buildExpiredQuery(now = new Date()) {
+  const createdBefore = new Date(now.getTime() - getAutoCancelAfterDays() * 24 * 60 * 60 * 1000);
 
   return {
-    status: { $in: AUTO_CANCELLABLE_MONGO_STATUSES },
     beneficiaryCredited: { $ne: true },
     fundsCaptured: { $ne: true },
     autoCancelledAt: null,
 
-    $or: [
-      { autoCancelAt: { $lte: now } },
+    $and: [
       {
-        autoCancelAt: null,
-        createdAt: { $lte: fallbackCreatedBefore },
+        $or: [
+          { status: { $in: AUTO_CANCELLABLE_STATUSES } },
+          {
+            status: "processing",
+            flow: { $in: INBOUND_FLOWS },
+            $or: [{ mode: "sandbox" }, { "metadata.execution.submittedAt": { $exists: false } }],
+          },
+        ],
       },
       {
-        autoCancelAt: { $exists: false },
-        createdAt: { $lte: fallbackCreatedBefore },
+        $or: [
+          { autoCancelAt: { $lte: now } },
+          // `null` couvre aussi un champ absent (transactions anciennes).
+          { autoCancelAt: null, createdAt: { $lte: createdBefore } },
+        ],
       },
     ],
   };
@@ -252,7 +199,7 @@ async function findExpiredTransactions({
 } = {}) {
   const Transaction = getTransactionModel();
 
-  return Transaction.find(buildExpiredQuery())
+  return Transaction.find({ $and: [buildExpiredQuery(), buildLockQuery()] })
     .sort({ autoCancelAt: 1, createdAt: 1 })
     .limit(Math.max(1, Number(limit || AUTO_CANCEL_BATCH_SIZE)))
     .lean();
@@ -303,134 +250,6 @@ async function clearAutoCancelLock(tx, workerId, extraSet = {}) {
   );
 }
 
-function isReserveInsufficientError(err) {
-  const message = String(err?.message || err || "").toLowerCase();
-
-  return (
-    message.includes("réserve insuffisante") ||
-    message.includes("reserve insuffisante") ||
-    message.includes("insufficient reserve")
-  );
-}
-
-async function releaseReservedFundsIfNeeded(tx, session) {
-  const TxWalletBalance = getWalletBalanceModel();
-
-  if (tx.fundsReserved !== true) {
-    return {
-      released: false,
-      reason: "NO_RESERVED_FUNDS",
-    };
-  }
-
-  if (tx.reserveReleased === true) {
-    return {
-      released: false,
-      reason: "RESERVE_ALREADY_RELEASED",
-    };
-  }
-
-  const senderId = resolveSenderId(tx);
-  const currency = resolveReservedCurrency(tx);
-  const expectedAmount = resolveReservedAmount(tx);
-
-  if (!senderId || !currency || !(expectedAmount > 0)) {
-    return {
-      released: false,
-      reason: "INVALID_RESERVE_INPUT",
-      senderId,
-      currency,
-      expectedAmount,
-    };
-  }
-
-  // Le mode vient de la transaction (requis, immuable) : une annulation ne
-  // touche que le portefeuille du même monde, live ou sandbox.
-  const mode = requireMode(tx?.mode, `transaction ${getTxId(tx)}`);
-
-  const wallet = await TxWalletBalance.findWallet(senderId, currency, {
-    ...getSessionOptions(session),
-    mode,
-  });
-
-  const actualReserved = toNumber(wallet?.reservedAmount || 0);
-
-  if (!wallet || actualReserved <= 0) {
-    return {
-      released: false,
-      reason: "RESERVE_NOT_AVAILABLE_OR_ALREADY_RELEASED",
-      senderId,
-      currency,
-      expectedAmount,
-      actualReserved: 0,
-    };
-  }
-
-  const amountToRelease = Math.min(expectedAmount, actualReserved);
-
-  if (!(amountToRelease > 0)) {
-    return {
-      released: false,
-      reason: "NO_POSITIVE_RESERVE_TO_RELEASE",
-      senderId,
-      currency,
-      expectedAmount,
-      actualReserved,
-    };
-  }
-
-  /**
-   * ⚠️ CORRECTIF DU 2026-10-06 — LA LIBÉRATION PASSE PAR LE GRAND LIVRE.
-   *
-   * Ce bloc appelait `TxWalletBalance.releaseReserveForAutoCancel` en direct :
-   * le solde disponible remontait, mais AUCUNE écriture `RESERVE_RELEASE`
-   * n'était posée. `system_reserve:<expéditeur>` restait donc débiteur à vie
-   * de chaque réserve annulée par le worker — le grand livre et sa projection
-   * divergeaient à chaque expiration (invariants 2 et 4).
-   *
-   * `ledgerService.releaseSenderReserve` fait les deux, dans la même session,
-   * avec une clé de déduplication par transaction : un rejeu du worker ne
-   * double ni le mouvement ni l'écriture.
-   */
-  try {
-    await releaseSenderReserve({
-      transaction: tx,
-      senderId,
-      amount: amountToRelease,
-      currency,
-      session,
-    });
-
-    return {
-      released: true,
-      reason:
-        amountToRelease < expectedAmount
-          ? "PARTIAL_RESERVE_RELEASED"
-          : "RESERVE_RELEASED",
-      senderId,
-      currency,
-      expectedAmount,
-      actualReserved,
-      amount: amountToRelease,
-    };
-  } catch (err) {
-    if (isReserveInsufficientError(err)) {
-      return {
-        released: false,
-        reason: "RESERVE_RELEASE_FAILED_INCONSISTENT_WALLET",
-        senderId,
-        currency,
-        expectedAmount,
-        actualReserved,
-        amountAttempted: amountToRelease,
-        error: err?.message || String(err),
-      };
-    }
-
-    throw err;
-  }
-}
-
 async function markFailure(tx, err) {
   const Transaction = getTransactionModel();
   const txId = getTxId(tx);
@@ -441,13 +260,43 @@ async function markFailure(tx, err) {
     { _id: txId },
     {
       $set: {
-        autoCancelLockAt: null,
+        // Le verrou reste posé : il espace les essais, et une transaction qui
+        // échoue toujours ne bloque plus la file devant les autres.
+        autoCancelLockAt: new Date(),
         autoCancelWorkerId: "",
         lastAutoCancelError: String(
           err?.message || err || "AUTO_CANCEL_FAILED"
         ).slice(0, 2000),
       },
     }
+  );
+}
+
+/**
+ * L'argent rendu à l'échéance est un mouvement comme un autre : la surveillance
+ * et le rapprochement doivent le voir. Aucun événement ne partait d'ici.
+ */
+function publishExpired({ tx, finalStatus, now, session }) {
+  const failed = finalStatus === "failed";
+
+  return publishDomainEvent(
+    {
+      name: failed ? "transaction.failed.v1" : "transaction.cancelled.v1",
+      aggregateId: String(tx._id),
+      occurredAt: now,
+      payload: {
+        transactionId: String(tx._id),
+        reference: tx.reference || "",
+        senderId: String(tx.sender || ""),
+        amount: resolveReservedAmount(tx),
+        currency: resolveReservedCurrency(tx),
+        ...(failed
+          ? { errorCode: "EXPIRED_UNPAID", failedAt: now.toISOString() }
+          : { reason: "AUTO_CANCELLED_EXPIRED", cancelledAt: now.toISOString() }),
+        mode: String(tx.mode || ""),
+      },
+    },
+    session
   );
 }
 
@@ -482,7 +331,9 @@ async function cancelLockedTransaction(lockedTx, workerId) {
         autoCancelWorkerId: workerId,
       }).session(useSession ? session : null);
 
-      if (!tx || !isTxEligibleForAutoCancel(tx)) {
+      const finalStatus = tx ? expiryStatusFor(tx) : null;
+
+      if (!finalStatus) {
         return {
           ok: false,
           skipped: true,
@@ -490,19 +341,31 @@ async function cancelLockedTransaction(lockedTx, workerId) {
         };
       }
 
-      const releaseResult = await releaseReservedFundsIfNeeded(
-        tx,
-        useSession ? session : null
-      );
-
       const now = new Date();
+      const wasUnderReview = tx.status === "pending_review";
 
-      tx.status = "cancelled";
-      tx.providerStatus = "AUTO_CANCELLED_EXPIRED";
+      /**
+       * TOUTE LA RÉSERVE, OU RIEN (2026-12-24). Une réserve incomplète ou
+       * introuvable passait quand même à `cancelled` : l'argent restait bloqué
+       * derrière une transaction close, et plus personne ne la relisait.
+       * `releaseHeldReserve` lève ; l'échec est noté et le tour suivant réessaie.
+       */
+      const releaseResult = await releaseHeldReserve({
+        tx,
+        session: useSession ? session : null,
+        now,
+      });
+
+      tx.status = finalStatus;
+      tx.providerStatus = finalStatus === "failed" ? "EXPIRED_UNPAID" : "AUTO_CANCELLED_EXPIRED";
       promotionToRestore = tx.promotion || null;
 
-      tx.cancelledAt = tx.cancelledAt || now;
-      tx.cancelReason = tx.cancelReason || reason;
+      if (finalStatus === "cancelled") {
+        tx.cancelledAt = tx.cancelledAt || now;
+        tx.cancelReason = tx.cancelReason || reason;
+      } else {
+        tx.failure = { failedAt: now, reason: "EXPIRED_UNPAID" };
+      }
 
       tx.autoCancelledAt = now;
       tx.autoCancelReason = reason;
@@ -510,11 +373,7 @@ async function cancelLockedTransaction(lockedTx, workerId) {
       tx.autoCancelWorkerId = "";
       tx.lastAutoCancelError = "";
 
-      tx.reserveReleased = tx.reserveReleased || releaseResult.released;
-      tx.reserveReleasedAt =
-        tx.reserveReleasedAt || (releaseResult.released ? now : null);
-
-      tx.reversedAt = tx.reversedAt || now;
+      if (releaseResult.released) tx.reversedAt = tx.reversedAt || now;
 
       tx.meta = {
         ...(tx.meta && typeof tx.meta === "object" ? tx.meta : {}),
@@ -563,9 +422,11 @@ async function cancelLockedTransaction(lockedTx, workerId) {
       try {
         await notifyTransactionEvent(
           tx,
-          "cancelled",
+          finalStatus,
           useSession ? session : null,
-          resolveReservedCurrency(tx)
+          resolveReservedCurrency(tx),
+          // Un destinataire jamais prévenu du virement n'apprend pas sa fin.
+          { senderOnly: wasUnderReview }
         );
       } catch (notifyErr) {
         /**
@@ -582,7 +443,10 @@ async function cancelLockedTransaction(lockedTx, workerId) {
         });
       }
 
-      logger.info?.("[TX AUTO CANCEL] transaction annulée automatiquement", {
+      await publishExpired({ tx, finalStatus, now, session: useSession ? session : null });
+
+      logger.info?.("[TX AUTO CANCEL] transaction close à l'échéance", {
+        finalStatus,
         transactionId: String(tx._id),
         reference: tx.reference,
         workerId,
@@ -625,8 +489,10 @@ async function cancelLockedTransaction(lockedTx, workerId) {
     await markFailure(lockedTx, err);
 
     logger.error?.("[TX AUTO CANCEL] échec annulation automatique", {
+      marqueur: "AUTO_CANCEL_FAILED",
       transactionId: getTxId(lockedTx),
       workerId,
+      consequence: "la transaction reste ouverte et ses fonds réservés : un écart de réserve se traite à la main",
       err: err?.message || err,
       stack: err?.stack || "",
     });

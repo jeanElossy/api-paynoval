@@ -12,6 +12,7 @@ const { mongoose } = runtime;
  * impossible à charger hors d'un serveur démarré.
  */
 const { pickAuthedUserId } = require("../shared/helpers");
+const { toClientTransaction } = require("../../../models/transactionSerializer");
 
 async function getTransactionController(req, res, next) {
   try {
@@ -46,7 +47,7 @@ async function getTransactionController(req, res, next) {
       return res.status(404).json({ success: false, message: "Transaction non trouvée" });
     }
 
-    return res.status(200).json({ success: true, data: tx });
+    return res.status(200).json({ success: true, data: toClientTransaction(tx) });
   } catch (err) {
     next(err);
   }

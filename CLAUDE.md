@@ -165,8 +165,8 @@ elle est de nature, et elle décide de ce qu'on a le droit d'y ajouter :
 |---|---|---|
 | Fait quoi | lit, compare, **signale** | **règle** |
 | Écrit de l'argent | jamais | oui |
-| Par défaut | **actif** | **désactivé** |
-| Variable | `RECONCILIATION_WORKER=false` pour couper | `SETTLEMENT_REPLAY_WORKER=true` pour activer |
+| Par défaut | **actif** | **actif avec le rail réel** (API Monerails prête), éteint sinon |
+| Variable | `RECONCILIATION_WORKER=false` pour couper | `SETTLEMENT_REPLAY_WORKER=false` pour couper, `true` pour forcer |
 | À la demande | `npm run reconcile:transactions` | `npm run replay:settlements` |
 
 **La réconciliation ne corrige RIEN.** C'est une règle absolue, écrite en tête de
@@ -221,7 +221,7 @@ elle échapperait au rejeu.
 ## Authentification — trois mécanismes coexistants
 
 1. **JWT utilisateur** — `protect` ([src/middleware/authMiddleware.js](src/middleware/authMiddleware.js)) : HS256 via `JWT_SECRET`, ou RS256 via `JWKS_URI` si défini ; multi-audience. Rôles via `requireRole` ([middleware/requireRole.js](src/middleware/requireRole.js), signature `requireRole(['admin'])`) — noter le doublon `middleware/authz.js` qui exporte `{ requireRole }` et est utilisé par `server.js` pour `/docs`.
-2. **Token interne** — en-tête `x-internal-token` (ou `x-paynoval-internal-token`), comparaison timing-safe. Trois implémentations coexistent : `middleware/internalAuth.js` (`requireInternalAuth('gateway'|'principal'|'any')`), `middleware/onlyGateway.js`, et des fonctions locales dans `routes/cagnotte*Routes.js` et `routes/internalAdminTransactions.routes.js`. Chacune a sa propre chaîne de fallback de variables d'environnement — vérifier laquelle s'applique avant d'ajouter une route interne.
+2. **Token interne** — en-tête `x-internal-token` (ou `x-paynoval-internal-token`), comparaison timing-safe. Deux gardes : `middleware/internalAuth.js` (`requireInternalAuth('gateway'|'principal'|'any')`, qui distingue l'appelant) et `middleware/verifyInternalToken.js` (tout service interne ; routes cagnotte, encaissement, remboursement et `/internal/admin`). Les sept copies locales ont disparu le 2026-12-24 : celle du remboursement ignorait `INTERNAL_TOKEN` et rendait 500. Ne pas en recréer.
 3. **Éligibilité métier** — `requireTransactionEligibility` (email/téléphone vérifiés, KYC — exigé de TOUT compte depuis le 2026-10-07, plus d'exemption « entreprise » ni de KYB, `test/v1SingleAccountEligibility.test.js` —, statut du compte, rechargement du profil frais depuis la base Users) puis `amlMiddleware` (blacklist [src/aml/blacklist.json](src/aml/blacklist.json), limites, sanctions, alerte fraude). Ces deux middlewares s'appliquent à `/initiate` et `/confirm`, **pas** à `/cancel` (un compte bloqué doit pouvoir libérer ses fonds). La règle d'éligibilité seule (sans AML, sans toucher au corps) garde aussi `/payout-recipients/verify` depuis le 2026-12-13 (`requireVerifiedAccount`).
 - **Criblage Sumsub de la contrepartie** (2026-12-15, `services/risk/sumsubTransactionScreening.js`) : avec `SANCTIONS_SCREENING_PROVIDER=sumsub`, chaque transaction est soumise à la surveillance des transactions de Sumsub en mode SYNCHRONE (`POST /resources/api/tm/applicants/{applicantId}/txns`), avec la CONTREPARTIE (nom et pays du bénéficiaire ; numéro en empreinte SHA-256 seulement). Décision en fermeture : seul `GREEN` terminé est propre ; `RED` ou action `reject` ⇒ BLOQUÉ ; en attente, à revoir, illisible, expéditeur sans identifiant Sumsub ou bénéficiaire sans nom ⇒ REVUE ; panne ⇒ politique `SANCTIONS_SCREENING_FAIL_CLOSED`. Avant : `callSumsubAml` relançait le seul contrôle de l'expéditeur et rendait toujours « propre » (nom du destinataire jamais criblé). Requête signée sur les octets exacts, sans redirection ; aucun corps de réponse du prestataire dans les journaux. Prérequis côté Sumsub : surveillance des transactions activée + préréglage « Counterparty Sanctions Screening ». Garde : `test/sumsubTransactionScreening.test.js`.
 
@@ -342,6 +342,20 @@ Contrat : [`../docs/architecture/service-control.md`](../docs/architecture/servi
 ## Worker auto-cancel
 
 [src/services/transactionAutoCancelService.js](src/services/transactionAutoCancelService.js) démarre dans `bootstrap()` après la connexion DB. Il annule les transactions non confirmées passé `TX_AUTO_CANCEL_AFTER_DAYS`, avec verrou distribué (`autoCancelLockAt` + `autoCancelWorkerId` + TTL) pour supporter plusieurs instances. Désactivable via `TX_AUTO_CANCEL_WORKER=false` ; par défaut un échec de démarrage du worker fait échouer le boot (`TX_AUTO_CANCEL_REQUIRED`). Il est arrêté proprement dans le handler `SIGTERM`/`SIGINT`.
+
+### Limites, arrêt et réglages ajoutés le 2026-12-24
+
+Limiteurs des routes sensibles : `middleware/sharedRateLimit.js` (compte dans Redis, préfixe `rl:tx-core-*`, repli en mémoire). La limite par session (10 par minute sur `/initiate`, `/confirm`, `/cancel`) s'applique aussi aux clients relayés par la passerelle.
+
+Variables **optionnelles**, à ne PAS mettre dans `.env.example` (elles y deviendraient obligatoires) :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PUBLIC_COLLECTION_MAX_AMOUNT_<DEVISE>` | par devise, dans le code | plafond du payeur invité |
+| `AML_REPORTING_THRESHOLD_CAD` | dans le code | seuil de surveillance du fractionnement |
+| `FX_MAX_JUMP_PERCENT` | 15 | saut maximal d'un taux ; au-delà, refus `FX_RATE_ABERRANT` |
+| `RECONCILIATION_MAX_SCANNED` | 200000 | documents lus par tour ; au-delà, `truncated` dans le rapport |
+| `SHUTDOWN_TIMEOUT_MS` | 25000 | délai d'arrêt maximal |
 
 ### Redis — limitation de débit (2026-08-25)
 

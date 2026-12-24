@@ -27,20 +27,18 @@ const ALLOWED = Object.freeze({
     STATES.PENDING_REVIEW,
     STATES.PROCESSING,
     STATES.FAILED,
-    /**
-     * Relance administrative d'une transaction encore en attente. La transition
-     * s'effectuait déjà en production — `relaunchController` écrivait le statut
-     * en direct, sans passer par `assertTransition`. On la DÉCLARE plutôt que
-     * de la laisser contourner la machine : §5 exige que chaque transition soit
-     * explicitement autorisée, pas qu'elle soit rare.
-     */
-    STATES.RELAUNCH,
   ],
 
+  /**
+   * EN REVUE (2026-12-24) : seule la décision de l'équipe en fait sortir vers
+   * l'avant, et elle ramène à `pending` — le parcours normal reprend de là.
+   * `confirmed` et `processing` y figuraient : le destinataire confirmait un
+   * virement que personne n'avait examiné, et un versement partait chez le
+   * prestataire pendant la revue.
+   */
   [STATES.PENDING_REVIEW]: [
-    STATES.CONFIRMED,
+    STATES.PENDING_CONFIRMATION,
     STATES.CANCELLED,
-    STATES.PROCESSING,
     STATES.FAILED,
   ],
 
@@ -53,13 +51,13 @@ const ALLOWED = Object.freeze({
     STATES.REFUNDED,
   ],
 
-  [STATES.CANCELLED]: [
-    STATES.RELAUNCH,
-  ],
+  [STATES.CANCELLED]: [],
 
+  /**
+   * RETIRÉ (2026-12-24) : plus aucune transition n'y mène, rien ne traitait une
+   * transaction « relancée ». Les anciennes se ferment, elles ne repartent pas.
+   */
   [STATES.RELAUNCH]: [
-    STATES.PENDING_CONFIRMATION,
-    STATES.PROCESSING,
     STATES.CANCELLED,
     STATES.FAILED,
   ],
@@ -67,14 +65,10 @@ const ALLOWED = Object.freeze({
   [STATES.LOCKED]: [
     STATES.PENDING_CONFIRMATION,
     STATES.CANCELLED,
-    /** Déverrouillage administratif — même raison que ci-dessus. */
-    STATES.RELAUNCH,
   ],
 
   [STATES.REFUNDED]: [],
-  [STATES.FAILED]: [
-    STATES.RELAUNCH,
-  ],
+  [STATES.FAILED]: [],
 });
 
 function normalizeState(v) {
@@ -87,12 +81,31 @@ function canTransition(from, to) {
   return Array.isArray(ALLOWED[current]) && ALLOWED[current].includes(target);
 }
 
-function assertTransition(from, to) {
-  if (!canTransition(from, to)) {
-    const err = new Error(`Transition invalide: ${from} -> ${to}`);
-    err.status = 400;
-    throw err;
+/** Le client lit ce texte : une phrase, jamais « confirmed -> cancelled » (2026-12-24). */
+const ALREADY = Object.freeze({
+  confirmed: "Ce virement est déjà confirmé.",
+  cancelled: "Ce virement est déjà annulé.",
+  refunded: "Ce virement est déjà remboursé.",
+});
+
+function refusalText(current, target) {
+  if (current === target && ALREADY[current]) return ALREADY[current];
+  if (current === STATES.CONFIRMED && target === STATES.CANCELLED) {
+    return "Ce virement est déjà confirmé : il ne peut plus être annulé.";
   }
+  if (ALREADY[current]) return ALREADY[current];
+  return "Cette action n'est plus possible : l'état du virement a changé.";
+}
+
+function assertTransition(from, to) {
+  if (canTransition(from, to)) return;
+
+  const err = new Error(refusalText(normalizeState(from), normalizeState(to)));
+  err.status = 400;
+  err.code = "TRANSITION_REFUSED";
+  // Pour le journal et le diagnostic ; non renvoyé au client.
+  err.transition = `${from} -> ${to}`;
+  throw err;
 }
 
 module.exports = {

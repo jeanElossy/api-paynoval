@@ -57,11 +57,6 @@ test("country names and codes resolve through COUNTRY_RULES", () => {
   assert.equal(sc.toCountryIso("Atlantis"), null);
 });
 
-test("internal payments: admin adjustments are never controlled, bonuses are", () => {
-  assert.equal(sc.describeInternalPayment(req({ kind: "adjustment_credit" })), null);
-  assert.deepEqual(sc.describeInternalPayment(req({ kind: "bonus", currencySymbol: "XOF" })).features, ["referral.payout"]);
-});
-
 test("participation replay is never controlled", () => {
   const describe = sc.describeFixed(["cagnotte.participate"], { skipIf: (b) => b.replayOnly === true });
   assert.equal(describe(req({ replayOnly: true })), null);
@@ -166,7 +161,6 @@ test("money-starting routes carry the guard", () => {
   assert.match(declaration("cagnotteClosureFeesRoutes.js", "/closure-fees/settle"), /serviceControlGuard/);
   assert.match(declaration("collectionRoutes.js", "/initiate"), /serviceControlGuard/);
   assert.match(declaration("internalReferralRoutes.js", "/transfer-bonus"), /serviceControlGuard/);
-  assert.match(src("internalPaymentsRoutes.js"), /serviceControlGuard\(\{ phase: "initiate", describe: describeInternalPayment/);
 });
 
 test("the guard sits BEFORE the AML check on initiate (no AML log for a maintenance refusal)", () => {

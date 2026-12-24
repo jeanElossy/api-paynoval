@@ -21,6 +21,7 @@
 const createError = require("http-errors");
 const { exigerMontant, exigerDevise } = require("../../../utils/montant");
 const { getProviderAdapter } = require("../../../providers/providerSelector");
+const { sendToProvider } = require("./sendToProvider");
 
 const PROVIDER = "interac";
 
@@ -91,13 +92,13 @@ function resultOf(result, transaction, fallbackStatus) {
 async function executeInteracPayout({ transaction }) {
   const adapter = getProviderAdapter({ rail: PROVIDER, provider: PROVIDER, mode: transaction.mode });
   if (!adapter || typeof adapter.payout !== "function") throw createError(500, "Adaptateur Interac introuvable");
-  return resultOf(await adapter.payout(buildInteracPayoutPayload(transaction)), transaction, "PROVIDER_SUBMITTED");
+  return resultOf(await sendToProvider(adapter, "payout", buildInteracPayoutPayload(transaction)), transaction, "PROVIDER_SUBMITTED");
 }
 
 async function startInteracCollection({ transaction }) {
   const adapter = getProviderAdapter({ rail: PROVIDER, provider: PROVIDER, mode: transaction.mode });
   if (!adapter || typeof adapter.collect !== "function") throw createError(500, "Adaptateur Interac introuvable");
-  return resultOf(await adapter.collect(buildInteracCollectionPayload(transaction)), transaction, "AWAITING_PROVIDER_PAYMENT");
+  return resultOf(await sendToProvider(adapter, "collect", buildInteracCollectionPayload(transaction)), transaction, "AWAITING_PROVIDER_PAYMENT");
 }
 
 module.exports = {

@@ -37,6 +37,7 @@ const {
   hashSecurityAnswer,
   MAX_DESC_LENGTH,
 } = require("../shared/helpers");
+const { buildAutoCancelFields, getAutoCancelAfterDays } = require("../shared/autoCancelPolicy");
 
 const {
   pickBodyPricingInput,
@@ -47,6 +48,7 @@ const {
 } = require("../shared/pricing");
 
 const {
+  clientAnnotations,
   OUTBOUND_EXTERNAL_FLOWS,
   INBOUND_EXTERNAL_FLOWS,
   resolveExternalFlow,
@@ -81,6 +83,7 @@ const claimService = require("../../transferClaims/claimService");
 const { claimLinkBase } = require("../../transferClaims/claimSms");
 const { assertWithdrawalToOwnPhone } = require("../withdrawOwnership");
 const { assertPaymentCode } = require("../../security/paymentCode");
+const { assertTransition } = require("../../transactionStateMachine");
 const { assertRecipientAccountExists } = require("../../payoutRecipients/recipientAccountGate");
 const { normalizeE164 } = require("../../transferClaims/claimRules");
 const { toE164 } = require("../../../utils/phone");
@@ -88,7 +91,6 @@ const { resolvePersistedIdempotencyKey } = require("../../../utils/idempotencyKe
 
 const DEFAULT_FEES_TREASURY_SYSTEM_TYPE = "FEES_TREASURY";
 const DEFAULT_FEES_TREASURY_LABEL = "PayNoval Fees Treasury";
-const DEFAULT_AUTO_CANCEL_AFTER_DAYS = 7;
 
 const USER_CORRIDOR_SELECT = [
   ...USER_MODE_FIELDS,
@@ -154,72 +156,6 @@ const USER_CORRIDOR_SELECT = [
   "deletedAt",
 ].join(" ");
 
-function isPlainObject(v) {
-  return !!v && typeof v === "object" && !Array.isArray(v);
-}
-
-function normalizeStatus(status) {
-  return String(status || "")
-    .trim()
-    .replace(/\s+/g, "_")
-    .toLowerCase();
-}
-
-function getAutoCancelAfterDays() {
-  const raw = Number(
-    process.env.TX_AUTO_CANCEL_AFTER_DAYS || DEFAULT_AUTO_CANCEL_AFTER_DAYS
-  );
-
-  if (!Number.isFinite(raw) || raw <= 0) {
-    return DEFAULT_AUTO_CANCEL_AFTER_DAYS;
-  }
-
-  return Math.max(1, Math.floor(raw));
-}
-
-function buildAutoCancelAt(fromDate = new Date()) {
-  const base = fromDate instanceof Date ? fromDate : new Date();
-  const days = getAutoCancelAfterDays();
-
-  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
-}
-
-function isAutoCancellableStatus(status) {
-  const s = normalizeStatus(status);
-
-  return [
-    "pending",
-    "pendingvalidation",
-    "pending_validation",
-    "initiated",
-    "awaiting_validation",
-    "awaiting_confirmation",
-    "processing",
-  ].includes(s);
-}
-
-function buildAutoCancelFields(status = "pending") {
-  if (!isAutoCancellableStatus(status)) {
-    return {
-      autoCancelAt: null,
-      autoCancelledAt: null,
-      autoCancelReason: "",
-      autoCancelLockAt: null,
-      autoCancelWorkerId: "",
-      lastAutoCancelError: "",
-    };
-  }
-
-  return {
-    autoCancelAt: buildAutoCancelAt(),
-    autoCancelledAt: null,
-    autoCancelReason: "",
-    autoCancelLockAt: null,
-    autoCancelWorkerId: "",
-    lastAutoCancelError: "",
-  };
-}
-
 function ensureBearer(req) {
   const authHeader = req.headers.authorization;
 
@@ -251,16 +187,6 @@ function pickExternalDisplayName(body = {}) {
       body.recipientInfo?.name ||
       body.beneficiary?.name ||
       "Bénéficiaire externe"
-  );
-}
-
-function pickExternalRef(body = {}) {
-  return (
-    body.providerReference ||
-    body.externalReference ||
-    body.orderId ||
-    body.reference ||
-    null
   );
 }
 
@@ -776,7 +702,7 @@ async function initiateOutboundExternal(req, res, next) {
     if (questionExigee && !isInteracTransfer) {
       const isCardPayout = flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_CARD_PAYOUT;
       const rawPhone = isCardPayout
-        ? body.recipientPhone || body.recipientInfo?.phone || body.beneficiary?.phoneNumber
+        ? body.phoneNumber
         : externalRecipientMeta.phoneNumber;
       // Indicatif du pays de DESTINATION, lu dans `COUNTRY_RULES` (code ISO de
       // chaque pays, zone XOF ouverte le 2026-12-15) : aucun indicatif supposé.
@@ -939,14 +865,15 @@ async function initiateOutboundExternal(req, res, next) {
       }
     }
 
-    const reference = sanitize(body.reference) || (await generateTransactionRef());
+    // Toujours du serveur : la référence rattache webhooks et support.
+    const reference = await generateTransactionRef();
     const securityAnswerHash = avecQuestion ? hashSecurityAnswer(aRaw) : null;
     const amlSnapshot = req.aml || null;
     const treasurySeed = resolveFeesTreasurySeed();
-    const autoCancelFields = buildAutoCancelFields("pending");
+    const autoCancelFields = buildAutoCancelFields();
 
         const txMetaBase = {
-      ...(isPlainObject(meta) ? meta : {}),
+      ...clientAnnotations(meta),
       ...buildExternalMeta({
         senderUser,
         body: req.body,
@@ -972,13 +899,12 @@ async function initiateOutboundExternal(req, res, next) {
     const txMeta = mergeEligibilityMetadata(txMetaBase, eligibilitySnapshot);
 
     const txMetadataBase = {
-      ...(isPlainObject(metadata) ? metadata : {}),
+      ...clientAnnotations(metadata),
       ...buildExternalMetadata({
         flow,
         provider,
         body: req.body,
         extra: {
-          providerReference: pickExternalRef(body),
           externalRecipient: externalRecipientMeta,
           ...(interacContact ? { interacContact } : {}),
           corridorLock: corridorLock.snapshot,
@@ -1137,7 +1063,7 @@ async function initiateOutboundExternal(req, res, next) {
             amlStatus: amlSnapshot?.status || "passed",
 
             description: sanitize(description),
-            orderId: body.orderId || null,
+            orderId: sanitize(String(body.orderId || "")).slice(0, 64) || null,
 
             metadata: txMetadata,
             meta: txMeta,
@@ -1169,7 +1095,8 @@ async function initiateOutboundExternal(req, res, next) {
             riskReasons: Array.isArray(req?.riskVerdict?.reasons)
               ? req.riskVerdict.reasons
               : null,
-            providerReference: pickExternalRef(body),
+            // Posée par le prestataire, jamais par le client.
+            providerReference: null,
             providerStatus: "PENDING_USER_CONFIRMATION",
 
             ...autoCancelFields,
@@ -1328,7 +1255,19 @@ async function initiateOutboundExternal(req, res, next) {
     let execution = null;
     let claimLink = null;
 
-    if (claimToken) {
+    /**
+     * EN REVUE : rien ne part (2026-12-24). Ni ordre au prestataire, ni SMS au
+     * destinataire — un versement classé « à revoir » partait quand même.
+     * L'approbation de l'équipe reprend ici (`risk/reviewDecision`).
+     */
+    const underReview = tx.status === "pending_review";
+
+    if (underReview) {
+      logger.info("[TX-CORE][OUTBOUND] versement retenu pour revue", {
+        transactionId: tx._id.toString(),
+        flow,
+      });
+    } else if (claimToken) {
       /**
        * TRANSFERT VERS UN TIERS : rien ne part chez le prestataire. Le lien est
        * envoyé au destinataire (aucun SMS en simulation), et c'est sa
@@ -1409,9 +1348,7 @@ async function initiateOutboundExternal(req, res, next) {
         rate: pricingCtx.rateUsed,
       }),
       fundsReserved: true,
-      treasuryCreditedAtInitiate: false,
       externalRecipient: redactSensitiveFields(externalRecipientMeta),
-      corridorLock: corridorLock.snapshot,
     });
   } catch (err) {
     logger.error("[TX-CORE][OUTBOUND] initiate failed", {
@@ -1427,6 +1364,50 @@ async function initiateOutboundExternal(req, res, next) {
     next(err);
   } finally {
     await safeEndSession(session);
+  }
+}
+
+/**
+ * UN DÉPÔT « À REVOIR » N'EST PAS LANCÉ (2026-12-24). Le verdict était ignoré :
+ * la demande partait chez l'opérateur. Comme un rechargement refusé chez Revolut :
+ * rien n'est débité, le client réessaie plus tard, et l'alerte est déjà au
+ * journal AML pour l'équipe. Une mise en attente ne servirait pas : la demande
+ * de code de l'opérateur ne vit que quelques minutes. Phrase neutre, sans motif.
+ */
+function assertDepositNotUnderReview({ verdict, mode }) {
+  if (verdict?.band !== "review" || mode === "sandbox") return;
+  throw createError(403, "Ce dépôt ne peut pas être réalisé pour le moment. Rien n'a été débité.", {
+    code: "DEPOSIT_NOT_ACCEPTED",
+  });
+}
+
+/**
+ * PLAFOND D'UN DÉPÔT, REVÉRIFIÉ APRÈS ÉCRITURE ET AVANT L'OPÉRATEUR. Des dépôts
+ * simultanés passent tous le premier contrôle, aucun n'étant encore écrit. Ici
+ * chacun est écrit : le dernier voit tous les autres, et ne part pas s'il dépasse.
+ */
+async function assertDepositWithinLimits({
+  tx,
+  userId,
+  operation,
+  rail,
+  currency,
+  amount,
+  limits = getLimitService(),
+  notify = notifyTransactionEvent,
+}) {
+  try {
+    await limits.assertWithinLimits({ userId, operation, rail, currency, amount, transactionId: tx._id });
+  } catch (err) {
+    // Rien n'est parti chez l'opérateur : on ferme la ligne, le plafond est rendu.
+    const now = new Date();
+    assertTransition(tx.status, "failed");
+    tx.status = "failed";
+    tx.providerStatus = "NOT_SUBMITTED_LIMIT";
+    tx.failure = { failedAt: now, providerResult: "NOT_SUBMITTED", reason: String(err?.code || "LIMIT") };
+    await tx.save();
+    await notify(tx, "failed", null, currency);
+    throw err;
   }
 }
 
@@ -1487,6 +1468,8 @@ async function initiateInboundExternal(req, res, next) {
       roleLabel: "destinataire",
       codePrefix: "RECEIVER",
     });
+
+    assertDepositNotUnderReview({ verdict: req?.riskVerdict, mode: resolveUserMode(receiverUser) });
 
     const eligibilitySnapshot = buildInboundEligibilitySnapshot({
       req,
@@ -1588,15 +1571,15 @@ async function initiateInboundExternal(req, res, next) {
       currencyTargetISO,
     });
 
-    const reference =
-      sanitize(body.reference) || (await generateTransactionRef());
+    // Toujours du serveur : la référence rattache webhooks et support.
+    const reference = await generateTransactionRef();
 
     const amlSnapshot = req.aml || null;
     const treasurySeed = resolveFeesTreasurySeed();
-    const autoCancelFields = buildAutoCancelFields("processing");
+    const autoCancelFields = buildAutoCancelFields();
 
     const txMetaBase = {
-      ...(isPlainObject(meta) ? meta : {}),
+      ...clientAnnotations(meta),
       ...buildExternalMeta({
         receiverUser,
         body: req.body,
@@ -1621,13 +1604,12 @@ async function initiateInboundExternal(req, res, next) {
     const txMeta = mergeEligibilityMetadata(txMetaBase, eligibilitySnapshot);
 
     const txMetadataBase = {
-      ...(isPlainObject(metadata) ? metadata : {}),
+      ...clientAnnotations(metadata),
       ...buildExternalMetadata({
         flow,
         provider,
         body: req.body,
         extra: {
-          providerReference: pickExternalRef(body),
           externalSource: externalSourceMeta,
           ...(interacContact ? { interacContact } : {}),
           corridorLock: corridorLock.snapshot,
@@ -1765,13 +1747,14 @@ async function initiateInboundExternal(req, res, next) {
             amlStatus: amlSnapshot?.status || "passed",
 
             description: sanitize(description),
-            orderId: body.orderId || null,
+            orderId: sanitize(String(body.orderId || "")).slice(0, 64) || null,
 
             metadata: txMetadata,
             meta: txMeta,
 
             status: "processing",
-            providerReference: pickExternalRef(body),
+            // Posée par le prestataire, jamais par le client.
+            providerReference: null,
             providerStatus: "AWAITING_PROVIDER_PAYMENT",
 
             ...autoCancelFields,
@@ -1852,35 +1835,14 @@ async function initiateInboundExternal(req, res, next) {
       });
     });
 
-    /* ======================================================================
-     * STEP-UP CLIENT — on ne refuse pas, ON DEMANDE
-     * ======================================================================
-     *
-     * Même raisonnement que dans `initiateInternal` : `pending_review`
-     * retenait le virement sans prévenir le client ni lui demander quoi que
-     * ce soit. L'opérateur héritait d'un dossier vide.
-     *
-     * ⚠️ SANS `await`, et APRÈS le commit. La transaction est acquise ; faire
-     * échouer la réponse ici rendrait un 500 pour un virement réussi.
-     */
-    if (tx.status === "pending_review") {
-      openStepUpReview({
-        tx,
-        verdict: req?.riskVerdict || null,
-        ReviewCase: require("../../../models/TransactionReviewCase")(runtime.txConn),
-        Notification: runtime.Notification,
-        NotificationOutbox: runtime.NotificationOutbox,
-        logger,
-      }).catch((err) => {
-        logger?.error?.("[TX-CORE] step-up client ÉCHOUÉ", {
-          marqueur: "REVIEW_CASE_LOST",
-          transactionId: tx._id.toString(),
-          message: err?.message || String(err),
-          consequence:
-            "virement retenu sans demande au client ni dossier pour l'opérateur",
-        });
-      });
-    }
+    await assertDepositWithinLimits({
+      tx,
+      userId: receiverUser._id,
+      operation: operationsOfTransaction({ flow, operationType })[0],
+      rail: railOfTransaction({ flow }),
+      currency: currencySourceISO,
+      amount: pricingCtx.amountSourceStd,
+    });
 
     let execution = null;
 
@@ -1945,7 +1907,6 @@ async function initiateInboundExternal(req, res, next) {
         rate: pricingCtx.rateUsed,
       }),
       externalSource: redactSensitiveFields(externalSourceMeta),
-      corridorLock: corridorLock.snapshot,
       message: "Demande créée. En attente de confirmation provider.",
     });
   } catch (err) {
@@ -1969,4 +1930,6 @@ module.exports = {
   initiateInboundExternal,
   // pour les tests
   _assertInteracOpenFor: assertInteracOpenFor,
+  assertDepositNotUnderReview,
+  assertDepositWithinLimits,
 };

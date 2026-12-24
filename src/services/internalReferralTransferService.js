@@ -250,18 +250,7 @@ async function postReferralLedgerEntries({
 }
 
 function logReferral(label, payload) {
-  try {
-    logger.info?.(`[REFERRAL][TX-CORE][TRANSFER] ${label}`, payload);
-  } catch {
-    try {
-      console.log(
-        `[REFERRAL][TX-CORE][TRANSFER] ${label} =`,
-        JSON.stringify(payload, null, 2)
-      );
-    } catch {
-      console.log(`[REFERRAL][TX-CORE][TRANSFER] ${label} =`, payload);
-    }
-  }
+  logger.info?.(`[REFERRAL][TX-CORE][TRANSFER] ${label}`, payload);
 }
 
 async function ensureWallet(userId, currency, session) {

@@ -75,13 +75,8 @@ test("devise ou montant illisible : refus 409, rien n'est rendu au hasard", asyn
 
 const read = (rel) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-test("la soumission rend les fonds DANS sa transaction, drapeaux d'origine remis à chaque passage, et prévient", () => {
-  const src = read("src/services/transactions/handlers/submitExternalExecution.js");
-  assert.match(
-    src,
-    /await runInTransaction\(session, async \(activeSession\) => \{\s*if \(failedByProvider\) \{\s*tx\.set\(heldBefore\);\s*await returnOutboundFundsOnFailure\(\{ tx, session: activeSession \}\);\s*\}\s*await tx\.save\(maybeSessionOpts\(activeSession\)\);\s*if \(failedByProvider\) \{\s*await notifyTransactionEvent\(tx, "failed", activeSession/
-  );
-});
+// La soumission rend les fonds dans sa transaction : `submissionClaim.test.js`,
+// qui l'exécute (rejeu compris) au lieu de lire son texte.
 
 test("le règlement « échec » passe par la même fonction", () => {
   assert.match(read("src/controllers/externalSettlementController.js"), /await returnOutboundFundsOnFailure\(\{ tx, session \}\);/);

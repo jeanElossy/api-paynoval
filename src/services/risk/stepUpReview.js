@@ -367,72 +367,6 @@ async function recordCustomerSubmission({
   }
 }
 
-/** Les deux seules issues qu'un opérateur peut poser. */
-const OPERATOR_DECISIONS = Object.freeze(["approved", "rejected"]);
-
-/**
- * Un opérateur tranche.
- *
- * ⚠️ CETTE FONCTION NE TOUCHE PAS À LA TRANSACTION. Elle referme le DOSSIER.
- * Confirmer ou annuler le virement reste l'affaire de la machine à états et
- * des gardes du grand livre — un dossier d'instruction qui déplacerait
- * lui-même de l'argent serait une seconde voie d'écriture financière, hors de
- * tous les contrôles existants (invariants A.2 et A.4).
- *
- * ⚠️ L'AUTEUR EST OBLIGATOIRE. Une décision sans auteur n'est pas auditable,
- * et c'est la première chose qu'un contrôle réclame.
- *
- * @returns {Promise<{ok: boolean, changed: boolean, error: string|null}>}
- */
-async function recordOperatorDecision({
-  transactionId,
-  decision,
-  operatorId,
-  note = null,
-  now = new Date(),
-  ReviewCase,
-  logger = null,
-} = {}) {
-  const txId = String(transactionId || "").trim();
-  const auteur = String(operatorId || "").trim();
-
-  if (!txId) return { ok: false, changed: false, error: "transaction inconnue" };
-  if (!auteur) return { ok: false, changed: false, error: "auteur de la décision inconnu" };
-
-  if (!OPERATOR_DECISIONS.includes(decision)) {
-    return { ok: false, changed: false, error: `décision inconnue : ${decision}` };
-  }
-
-  try {
-    /**
-     * ⚠️ ON NE TRANCHE QUE CE QUI EST ENCORE OUVERT. Sans ce filtre, une
-     * seconde décision écraserait la première — et l'identité du véritable
-     * décideur disparaîtrait du dossier.
-     */
-    const resultat = await ReviewCase.updateOne(
-      { transactionId: txId, status: { $in: ["awaiting_customer", "awaiting_operator"] } },
-      {
-        $set: {
-          status: decision,
-          decidedAt: now,
-          decidedBy: auteur,
-          operatorNote: note ? String(note).slice(0, 2000) : null,
-        },
-      }
-    );
-
-    return { ok: true, changed: Boolean(resultat?.modifiedCount), error: null };
-  } catch (err) {
-    const message = err?.message || String(err);
-    logger?.error?.("[stepUpReview] décision NON enregistrée", {
-      transactionId: txId,
-      decision,
-      message,
-    });
-    return { ok: false, changed: false, error: message };
-  }
-}
-
 /**
  * Referme les dossiers dont le délai est passé sans réponse.
  *
@@ -483,9 +417,7 @@ async function expireOverdueCases({
 
 module.exports = {
   DEFAULT_DEADLINE_HOURS,
-  OPERATOR_DECISIONS,
   recordCustomerSubmission,
-  recordOperatorDecision,
   expireOverdueCases,
   DOCUMENTS_PAR_MOTIF,
   MOTIFS_SANS_DEMANDE,

@@ -171,15 +171,17 @@ function idempotency({ required } = {}) {
       IdempotencyRecord = getModel();
     } catch (err) {
       /**
-       * Base indisponible : on ne bloque pas le paiement pour autant. Le risque
-       * de doublon reste couvert en aval par les index uniques partiels
-       * `{sender, idempotencyKey}` et `{userId, idempotencyKey}` — ce qui n'est
-       * vrai QUE parce que `req.idempotencyKey` est posée ci-dessus et que les
-       * handlers la persistent (`resolvePersistedIdempotencyKey`). Avant le
-       * 2026-09-03, ce repli ne reposait sur rien pour le trafic mobile.
+       * Registre indisponible ⇒ on refuse (2026-12-24). La requête passait, au
+       * motif que des index uniques prennent le relais : vrai pour l'initiation,
+       * faux pour les autres opérations. Le client réessaie avec la même clé.
        */
-      logger.warn?.("[IDEMPOTENCY] registre indisponible", { message: err?.message });
-      return next();
+      logger.error?.("[IDEMPOTENCY] registre indisponible, opération refusée", { message: err?.message });
+      return res.status(503).json({
+        success: false,
+        status: 503,
+        code: "IDEMPOTENCY_UNAVAILABLE",
+        message: "Service momentanément indisponible. Aucun mouvement n'a eu lieu, réessayez.",
+      });
     }
 
     let record = null;
@@ -201,8 +203,14 @@ function idempotency({ required } = {}) {
       const existing = await IdempotencyRecord.findOne({ scope, key: rawKey }).lean();
 
       if (!existing) {
-        // Disparue entre-temps (expiration) : on laisse passer.
-        return next();
+        // Libérée à l'instant par l'autre requête : laisser passer sans clé
+        // enregistrée rouvrait le doublon. Le client réessaie.
+        return res.status(409).json({
+          success: false,
+          status: 409,
+          message:
+            "Une requête portant cette Idempotency-Key est déjà en cours de traitement.",
+        });
       }
 
       if (existing.requestFingerprint !== fingerprint) {
@@ -304,10 +312,14 @@ function idempotency({ required } = {}) {
     };
 
     /**
-     * Si le contrôleur lève sans jamais répondre, la clé resterait « en cours »
-     * jusqu'à expiration du bail. On la libère dès la fin de la requête.
+     * Réponse envoyée autrement qu'en JSON : la clé est libérée.
+     *
+     * ⚠️ « finish », et surtout pas « close » (2026-12-24) : « close » part aussi
+     * quand le TÉLÉPHONE coupe alors que le paiement est encore en cours ici. La
+     * clé était alors effacée, et le nouvel essai du client lançait un second
+     * paiement. Si le processus meurt, le bail expire et la clé se libère seule.
      */
-    res.on("close", () => {
+    res.on("finish", () => {
       if (settled) return;
       settled = true;
 

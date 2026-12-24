@@ -11,10 +11,7 @@
 const express = require("express");
 const { serviceControlGuard, describeFixed } = require("../middleware/serviceControl");
 const { body, validationResult } = require("express-validator");
-const {
-  extractInternalToken,
-  matchesAnyToken,
-} = require("../utils/internalTokens");
+const { verifyInternalToken } = require("../middleware/verifyInternalToken");
 const { initiate } = require("../controllers/collectionIntentController");
 const asyncHandler = require("express-async-handler");
 const { payerCodeLimiter } = require("../middleware/payerCodeLimiter");
@@ -25,28 +22,6 @@ const {
 const publicCollectionAml = require("../middleware/publicCollectionAml");
 
 const router = express.Router();
-
-function verifyInternalToken(req, res, next) {
-  const expected = String(
-    process.env.TX_CORE_INTERNAL_TOKEN ||
-      process.env.INTERNAL_TX_TOKEN ||
-      process.env.INTERNAL_TOKEN ||
-      ""
-  ).trim();
-
-  if (!expected) {
-    return res.status(500).json({
-      success: false,
-      error: "TX_CORE_INTERNAL_TOKEN non configuré.",
-    });
-  }
-
-  if (!matchesAnyToken(extractInternalToken(req), [expected])) {
-    return res.status(401).json({ success: false, error: "Non autorisé." });
-  }
-
-  return next();
-}
 
 function checkValidation(req, res, next) {
   const errors = validationResult(req);

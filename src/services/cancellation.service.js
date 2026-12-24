@@ -7,7 +7,7 @@ const createError = require("http-errors");
 const { getTxMetrics } = require("./txMetrics");
 
 const runtime = require("../services/transactions/shared/runtime");
-const { logTransaction, releaseSenderReserve, chargeCancellationFee, convertAmount, resolveTreasuryFromSystemType, normalizeTreasurySystemType, maybeSessionOpts, assertTransition } = runtime;
+const { logTransaction, chargeCancellationFee, debitReceiverFunds, refundSenderFunds, reverseTreasuryRevenue, convertAmount, resolveTreasuryFromSystemType, normalizeTreasurySystemType, maybeSessionOpts, assertTransition } = runtime;
 
 /**
  * Modèles liés PARESSEUSEMENT : chaque accès de propriété va chercher le
@@ -18,7 +18,13 @@ const { logTransaction, releaseSenderReserve, chargeCancellationFee, convertAmou
 const { Transaction } = runtime.lazyModels(["Transaction"]);
 
 const { notifyTransactionEvent } = require("../services/transactions/transactionNotificationService");
-const { sanitize, toFloat, round2 } = require("../services/transactions/shared/helpers");
+const { sanitize, toFloat } = require("../services/transactions/shared/helpers");
+
+const { publishDomainEvent } = require("./events/publisher");
+const { restorePromotion } = require("./promotions/promotionRedemption");
+const { isReferralEligibleMode } = require("../utils/accountMode");
+const { releaseHeldReserve } = require("./transactions/shared/heldReserve");
+const { isRefundableTransfer, refundExecutedTransfer } = require("./refunds/executedTransferRefund");
 
 const TxRefundRequestFactory = require("../models/TxRefundRequest");
 
@@ -120,14 +126,6 @@ function ensureSupportedFlowForAdmin(tx) {
   if (isOutboundExternalPayout(tx)) return true;
 
   throw createError(400, `Flow non supporté pour annulation/remboursement: ${tx.flow}`);
-}
-
-function ensureTransactionCanBeAutoCancelled(tx) {
-  if (tx.fundsCaptured || tx.beneficiaryCredited) {
-    return false;
-  }
-
-  return true;
 }
 
 function getSourceCurrency(tx) {
@@ -367,6 +365,13 @@ async function loadTransactionForCancellation(transactionId, session) {
       "+reserveReleased",
       "+reserveReleasedAt",
       "+beneficiaryCredited",
+      "+localAmount",
+      "+localCurrencySymbol",
+      "+pricingSnapshot",
+      "+promotion",
+      "+mode",
+      "+userId",
+      "+metadata",
       "+cancellationFee",
       "+cancellationFeeType",
       "+cancellationFeePercent",
@@ -440,6 +445,22 @@ async function createRefundRequestProcessing({
     metadata,
   };
 
+  /**
+   * UNE DEMANDE RESTÉE EN PLAN SE REPREND (2026-12-24). `failed` et
+   * `manual_review_required` bloquaient toute nouvelle demande pour toujours :
+   * l'index n'en admet qu'une par transaction, et rien ne les faisait avancer.
+   */
+  const reopened = await RefundRequest.findOneAndUpdate(
+    {
+      transactionId: doc.transactionId,
+      type: "cancellation_refund",
+      status: { $in: ["failed", "manual_review_required"] },
+    },
+    { $set: { ...doc, failedAt: null, failureReason: null } },
+    { returnDocument: "after", ...sessOpts }
+  );
+  if (reopened) return reopened;
+
   try {
     const created = await RefundRequest.create([doc], sessOpts);
     return created[0];
@@ -459,66 +480,6 @@ async function createRefundRequestProcessing({
 
     throw error;
   }
-}
-
-async function createManualReviewRefundRequest({
-  tx,
-  sourceCurrency,
-  senderCountryCode,
-  grossSource,
-  reason,
-  requestedBy,
-  idempotencyKey,
-  failureReason,
-  session,
-}) {
-  const RefundRequest = getRefundRequestModel();
-  const sessOpts = maybeSessionOpts(session);
-
-  return RefundRequest.findOneAndUpdate(
-    {
-      transactionId: String(tx._id),
-      type: "cancellation_refund",
-    },
-    {
-      $setOnInsert: {
-        transactionId: String(tx._id),
-        reference: tx.reference || null,
-        sender: tx.sender,
-        type: "cancellation_refund",
-        currency: sourceCurrency,
-        countryCode: senderCountryCode || null,
-        originalAmount: grossSource,
-        refundAmount: 0,
-        cancellationFee: 0,
-        feeSourceCurrency: sourceCurrency,
-        treasuryFeeAmount: 0,
-        treasuryFeeCurrency: null,
-        treasurySystemType: FEES_TREASURY_SYSTEM_TYPE,
-        treasuryUserId: null,
-        treasuryLabel: FEES_TREASURY_LABEL,
-        reason: sanitize(reason),
-        requestedBy,
-        idempotencyKey,
-        metadata: {
-          flow: tx.flow,
-          provider: tx.provider || null,
-          providerStatus: tx.providerStatus || null,
-        },
-      },
-      $set: {
-        status: "manual_review_required",
-        failureReason,
-        failedAt: new Date(),
-      },
-    },
-    {
-      returnDocument: "after",
-      upsert: true,
-      setDefaultsOnInsert: true,
-      ...sessOpts,
-    }
-  );
 }
 
 async function markRefundRequestCompleted(refundRequest, session) {
@@ -564,6 +525,109 @@ async function markRefundRequestFailed(refundRequest, error, session) {
       ...sessOpts,
     }
   );
+}
+
+/**
+ * Ce qui s'écrit APRÈS le commit : le corps de la transaction est rejouable, et
+ * une trace d'audit en double vaut une trace fausse.
+ */
+function afterCommit({ tx, status, type, amount, currency, requestedBy, reason, ip, details }) {
+  return async () => {
+    getTxMetrics().observeTransactionDoc(tx, status);
+    await restorePromotion(tx.promotion || null);
+
+    await logTransaction({
+      userId: requestedBy.id || null,
+      type,
+      provider: tx.provider || tx.funds || "paynoval",
+      amount,
+      currency,
+      toEmail: "",
+      details: {
+        transactionId: String(tx._id),
+        reference: tx.reference || null,
+        reason,
+        flow: tx.flow,
+        requestedBy,
+        ...details,
+      },
+      flagged: false,
+      flagReason: "",
+      transactionId: tx._id,
+      ip,
+    }).catch(auditLogLost({ scope: "cancellation", tx }));
+  };
+}
+
+/** Virement interne déjà réglé : remboursement ENTIER, frais compris. */
+async function refundExecuted({ tx, reason, requestedBy, idempotencyKey, ip, session }) {
+  assertTransition(tx.status, "refunded");
+
+  const requester = buildRequestedBy(requestedBy);
+  const currency = getSourceCurrency(tx);
+  const amount = roundMoney(toFloat(tx.amount), currency);
+
+  const refundRequest = await createRefundRequestProcessing({
+    tx,
+    sourceCurrency: currency,
+    senderCountryCode: extractSenderCountryCode(tx),
+    grossSource: amount,
+    refundAmount: amount,
+    cancellationFee: 0,
+    feeSourceCurrency: currency,
+    treasuryMeta: null,
+    treasuryFeeAmount: 0,
+    treasuryFeeCurrency: null,
+    reason,
+    requestedBy: requester,
+    idempotencyKey: buildIdempotencyKey(tx._id, idempotencyKey),
+    metadata: { flow: tx.flow, provider: tx.provider || null, kind: "executed_transfer" },
+    session,
+  });
+
+  const refund = await refundExecutedTransfer({
+    tx,
+    refundRequestId: refundRequest._id,
+    reason,
+    session,
+    deps: {
+      debitReceiverFunds,
+      reverseTreasuryRevenue,
+      refundSenderFunds,
+      publishDomainEvent,
+      notifyTransactionEvent,
+      isReferralEligibleMode,
+    },
+  });
+
+  await markRefundRequestCompleted(refundRequest, session);
+
+  return {
+    afterCommit: afterCommit({
+      tx,
+      status: "refunded",
+      type: "admin_refund",
+      amount,
+      currency,
+      requestedBy: requester,
+      reason,
+      ip,
+      details: { revenueReversed: refund.revenueReversed },
+    }),
+    refunded: true,
+    alreadyProcessed: false,
+    manualReviewRequired: false,
+    transactionId: String(tx._id),
+    reference: tx.reference || null,
+    flow: tx.flow,
+    status: tx.status,
+    providerStatus: tx.providerStatus,
+    refundAmount: amount,
+    cancellationFee: 0,
+    currency,
+    refundRequestId: String(refundRequest._id),
+    refundRequestStatus: "completed",
+  };
 }
 
 async function processAdminCancelRefund({
@@ -615,10 +679,7 @@ async function processAdminCancelRefund({
     };
   }
 
-  if (
-    existingRefundRequest &&
-    ["processing", "manual_review_required"].includes(existingRefundRequest.status)
-  ) {
+  if (existingRefundRequest?.status === "processing") {
     throw createError(
       409,
       "Une demande d’annulation/remboursement est déjà en cours pour cette transaction"
@@ -629,20 +690,23 @@ async function processAdminCancelRefund({
     throw createError(409, "Cette transaction est déjà annulée ou remboursée");
   }
 
-  assertTransition(tx.status, "cancelled");
-  /**
-   * ⚠️ MESURE POSÉE APRÈS LA GARDE, JAMAIS AVANT.
-   *
-   * `assertTransition` LÈVE sur une transition interdite. Compter avant elle
-   * enregistrerait des issues qui n'ont jamais eu lieu — une série de
-   * supervision qui raconte des transitions refusées est pire qu'une série
-   * vide, parce qu'elle a l'air d'une mesure.
-   *
-   * `observeTransactionDoc` ne lève jamais et retombe sur un objet inerte tant
-   * que le registre n'est pas posé.
-   */
-  getTxMetrics().observeTransactionDoc(tx, "cancelled");
+  if (isRefundableTransfer(tx)) {
+    return refundExecuted({ tx, reason: cleanReason, requestedBy, idempotencyKey, ip, session });
+  }
 
+  if (tx.fundsCaptured || tx.beneficiaryCredited) {
+    /**
+     * L'argent est chez l'opérateur ou la banque : PayNoval ne peut pas le
+     * reprendre. On le dit, au lieu d'ouvrir un dossier sans suite possible.
+     */
+    throw createError(
+      409,
+      "Versement déjà exécuté par le prestataire : il ne peut plus être repris. Le destinataire doit renvoyer l'argent.",
+      { code: "PAYOUT_ALREADY_DELIVERED" }
+    );
+  }
+
+  assertTransition(tx.status, "cancelled");
 
   const sourceCurrency = getSourceCurrency(tx);
   const senderCountryCode = extractSenderCountryCode(tx);
@@ -659,38 +723,6 @@ async function processAdminCancelRefund({
     tx._id,
     idempotencyKey
   );
-
-  if (!ensureTransactionCanBeAutoCancelled(tx)) {
-    const manualRequest = await createManualReviewRefundRequest({
-      tx,
-      sourceCurrency,
-      senderCountryCode,
-      grossSource,
-      reason: cleanReason,
-      requestedBy: requestedByPayload,
-      idempotencyKey: safeIdempotencyKey,
-      failureReason:
-        "Transaction déjà exécutée : remboursement automatique impossible",
-      session,
-    });
-
-    return {
-      alreadyProcessed: false,
-      manualReviewRequired: true,
-      transactionId: String(tx._id),
-      reference: tx.reference || null,
-      flow: tx.flow,
-      status: tx.status,
-      providerStatus: tx.providerStatus,
-      refundRequestStatus: manualRequest.status,
-      currency: sourceCurrency,
-      originalAmount: grossSource,
-      refundAmount: 0,
-      cancellationFee: 0,
-      message:
-        "Transaction déjà exécutée. Une revue manuelle est requise avant remboursement.",
-    };
-  }
 
   const feeInfo = await resolveCancellationFeeAmounts({
     tx,
@@ -717,6 +749,8 @@ async function processAdminCancelRefund({
     cancellationFee,
     sourceCurrency,
   });
+
+  const wasUnderReview = tx.status === "pending_review";
 
   const refundRequest = await createRefundRequestProcessing({
     tx,
@@ -746,18 +780,7 @@ async function processAdminCancelRefund({
   });
 
   try {
-    if (tx.fundsReserved && !tx.reserveReleased) {
-      await releaseSenderReserve({
-        transaction: tx,
-        senderId: tx.sender,
-        amount: grossSource,
-        currency: sourceCurrency,
-        session,
-      });
-
-      tx.reserveReleased = true;
-      tx.reserveReleasedAt = new Date();
-    }
+    await releaseHeldReserve({ tx, session });
 
     let feeChargeResult = null;
 
@@ -855,33 +878,40 @@ async function processAdminCancelRefund({
       session
     );
 
-    logTransaction({
-      userId: requestedByPayload.id || null,
-      type: "admin_cancel_refund",
-      provider: tx.provider || tx.funds || "paynoval",
-      amount: grossSource,
-      currency: sourceCurrency,
-      toEmail: tx.recipientEmail || "",
-      details: {
-        transactionId: tx._id.toString(),
-        reference: tx.reference || null,
-        reason: cleanReason,
-        flow: tx.flow,
-        refundAmount,
-        cancellationFee,
-        treasurySystemType:
-          treasuryMeta?.treasurySystemType || FEES_TREASURY_SYSTEM_TYPE,
-        requestedBy: requestedByPayload,
-      },
-      flagged: false,
-      flagReason: "",
-      transactionId: tx._id,
-      ip,
-    }).catch(auditLogLost({ scope: "cancellation", tx }));
+    // Un destinataire jamais prévenu (virement en revue) n'apprend pas l'annulation.
+    await notifyTransactionEvent(tx, "cancelled", session, sourceCurrency, { senderOnly: wasUnderReview });
 
-    await notifyTransactionEvent(tx, "cancelled", session, sourceCurrency);
+    await publishDomainEvent(
+      {
+        name: "transaction.cancelled.v1",
+        aggregateId: String(tx._id),
+        occurredAt: tx.cancelledAt,
+        payload: {
+          transactionId: String(tx._id),
+          reference: tx.reference || "",
+          senderId: String(tx.sender || ""),
+          amount: grossSource,
+          currency: sourceCurrency,
+          reason: "CANCELLED_BY_SUPPORT",
+          cancelledAt: tx.cancelledAt.toISOString(),
+          mode: String(tx.mode || ""),
+        },
+      },
+      session
+    );
 
     return {
+      afterCommit: afterCommit({
+        tx,
+        status: "cancelled",
+        type: "admin_cancel_refund",
+        amount: grossSource,
+        currency: sourceCurrency,
+        requestedBy: requestedByPayload,
+        reason: cleanReason,
+        ip,
+        details: { refundAmount, cancellationFee },
+      }),
       alreadyProcessed: false,
       manualReviewRequired: false,
       transactionId: String(tx._id),

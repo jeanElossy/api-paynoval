@@ -743,7 +743,7 @@ const requireTrustedDepositPhone = require("../middleware/requireTrustedDepositP
 
 const express = require("express");
 const nodeCrypto = require("crypto");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const { cardCountry } = require("../middleware/cardCountry");
 const { body, param, query } = require("express-validator");
 const asyncHandler = require("express-async-handler");
@@ -825,6 +825,7 @@ const requireAllowedRail = require("../middleware/requireAllowedRail");
  * La clé reste HONORÉE sur ces trois routes si le client en envoie une.
  */
 const idempotency = require("../middleware/idempotency");
+const { settleInitiation } = require("../services/transactions/shared/initiationFacts");
 
 const router = express.Router();
 
@@ -903,7 +904,8 @@ function ensureMetadata(body) {
  * l'authentification interne (`isValidInternalToken`) : un seul endroit décide
  * si un token interne est valide.
  */
-const sensitiveLimiter = rateLimit({
+const sensitiveLimiter = sharedRateLimit({
+  prefix: "rl:tx-core-sensitive:",
   windowMs: 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -955,7 +957,12 @@ function sessionRateKey(req) {
     .slice(0, 32)}`;
 }
 
-const sessionSensitiveLimiter = rateLimit({
+function hasUserSession(req) {
+  return /^Bearer\s+\S/i.test(String(req.headers?.authorization || ""));
+}
+
+const sessionSensitiveLimiter = sharedRateLimit({
+  prefix: "rl:tx-core-session:",
   windowMs: 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -966,7 +973,10 @@ const sessionSensitiveLimiter = rateLimit({
     status: 429,
     message: "Trop de requêtes, veuillez réessayer plus tard.",
   },
-  skip: (req) => isValidInternalToken(req),
+  // La passerelle relaie avec son jeton de service : sauter tout appel interne
+  // sautait TOUS les clients (constaté au banc, 2026-12-24). Une session présente
+  // est toujours comptée ; seul un appel de service sans client passe.
+  skip: (req) => !hasUserSession(req) && isValidInternalToken(req),
 });
 
 router.use(
@@ -1305,6 +1315,8 @@ router.post(
   // Server-verified SCA (device-bound signature), before the idempotency record.
   requireTransactionSignature(),
   idempotency(),
+  // Un fait, une valeur : AVANT toute normalisation et tout contrôle (2026-12-24).
+  settleInitiation,
   normalizeProviderRails,
   normalizeInitiateBody,
   cardCountry(),
@@ -1602,97 +1614,15 @@ router.post(
 /* -------------------------------------------------------------------------- */
 
 /**
- * ---------------------------------------------------------------------------
- * IDEMPOTENCE DES OPÉRATIONS ADMINISTRATIVES
- * ---------------------------------------------------------------------------
- * `/validate`, `/reassign` et `/relaunch` n'avaient AUCUN middleware
- * d'idempotence. La conséquence n'était pas qu'ils exigeaient une clé — c'est
- * qu'une clé envoyée par le back-office était purement et simplement IGNORÉE :
- * aucun rejeu n'était reconnu, sur des routes qui déplacent de l'argent.
- *
- * `/relaunch` est le cas qui coûte : il ramène une transaction annulée ou en
- * échec vers `pending`/`processing`, donc vers un nouvel appel prestataire. Un
- * double clic d'un agent, ou un délai d'attente réseau suivi d'un rejeu, relance
- * un versement déjà exécuté.
- *
- * ⚠️ `required: false` est DÉLIBÉRÉ, ce n'est pas un relâchement. Le mode souple
- * laisse passer la requête sans clé (en la journalisant) et honore la clé quand
- * elle est présente. C'est donc un ajout STRICTEMENT non cassant pour le
- * back-office actuel, qui n'en envoie pas encore. L'exigence se basculera par
- * `IDEMPOTENCY_REQUIRED=true` le jour où les clients l'enverront — le
- * raisonnement complet est en tête de `middleware/idempotency.js`, et un défaut
- * strict a DÉJÀ cassé le parc mobile une fois.
- *
- * ⚠️ PLACEMENT APRÈS `requireRole`, et c'est le bon ordre. Un appelant non
- * autorisé ne doit pas pouvoir poser d'entrée dans le registre : la portée
- * inclut l'identifiant utilisateur, donc il ne peut empoisonner personne
- * d'autre, mais il figerait son propre 403 sous sa clé et écrirait dans le
- * registre pour rien. `/refund` avait l'ordre inverse — corrigé ici aussi, pour
- * que les cinq routes se lisent de la même façon.
+ * Retirées le 2026-12-24 : 410 explicite, le back-office passe par le backend
+ * (quatre yeux, motif, audit). Voir `handlers/adminActions.js`.
  */
+const adminOnly = [protect, requireRole(["admin", "superadmin"])];
 
-router.post(
-  "/refund",
-  protect,
-  requireRole(["admin", "superadmin"]),
-  idempotency({ required: false }),
-  [txIdValidator, body("reason").optional().trim().escape()],
-  requestValidator,
-  asyncHandler(refundController)
-);
-
-router.post(
-  "/validate",
-  protect,
-  requireRole(["admin", "superadmin"]),
-  idempotency({ required: false }),
-  [
-    txIdValidator,
-    body("status").notEmpty().isString().withMessage("Nouveau statut requis"),
-    body("adminNote").optional().trim().escape(),
-  ],
-  requestValidator,
-  asyncHandler(validateController)
-);
-
-router.post(
-  "/reassign",
-  protect,
-  requireRole(["admin", "superadmin"]),
-  idempotency({ required: false }),
-  [
-    txIdValidator,
-    body("newReceiverEmail")
-      .isEmail()
-      .withMessage("Email du nouveau destinataire invalide")
-      .normalizeEmail(),
-  ],
-  requestValidator,
-  asyncHandler(reassignController)
-);
-
-/**
- * `/archive` n'a pas d'effet financier — pas d'idempotence : le registre a un
- * coût (une écriture Mongo par requête) qu'il ne faut payer que là où il achète
- * quelque chose.
- */
-router.post(
-  "/archive",
-  protect,
-  requireRole(["admin", "superadmin"]),
-  [txIdValidator],
-  requestValidator,
-  asyncHandler(archiveController)
-);
-
-router.post(
-  "/relaunch",
-  protect,
-  requireRole(["admin", "superadmin"]),
-  idempotency({ required: false }),
-  [txIdValidator],
-  requestValidator,
-  asyncHandler(relaunchController)
-);
+router.post("/refund", ...adminOnly, asyncHandler(refundController));
+router.post("/validate", ...adminOnly, asyncHandler(validateController));
+router.post("/reassign", ...adminOnly, asyncHandler(reassignController));
+router.post("/archive", ...adminOnly, asyncHandler(archiveController));
+router.post("/relaunch", ...adminOnly, asyncHandler(relaunchController));
 
 module.exports = router;

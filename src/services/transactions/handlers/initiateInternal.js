@@ -1,6 +1,8 @@
 // File: src/services/transactions/handlers/initiateInternal.js
 "use strict";
 
+const { requestFacts } = require("../shared/requestFacts");
+const { clientAnnotations } = require("./flowHelpers");
 const createError = require("http-errors");
 const {
   USER_MODE_FIELDS,
@@ -32,6 +34,7 @@ const {
   hashSecurityAnswer,
   MAX_DESC_LENGTH,
 } = require("../shared/helpers");
+const { buildAutoCancelFields, getAutoCancelAfterDays } = require("../shared/autoCancelPolicy");
 
 const {
   pickBodyPricingInput,
@@ -55,7 +58,6 @@ const {
 
 const DEFAULT_FEES_TREASURY_SYSTEM_TYPE = "FEES_TREASURY";
 const DEFAULT_FEES_TREASURY_LABEL = "PayNoval Fees Treasury";
-const DEFAULT_AUTO_CANCEL_AFTER_DAYS = 7;
 
 const USER_CORRIDOR_SELECT = [
   "_id",
@@ -137,68 +139,6 @@ function buildSafeMeta(...parts) {
   return Object.assign({}, ...parts.map((p) => (isPlainObject(p) ? p : {})));
 }
 
-function normalizeStatus(status) {
-  return String(status || "")
-    .trim()
-    .replace(/\s+/g, "_")
-    .toLowerCase();
-}
-
-function getAutoCancelAfterDays() {
-  const raw = Number(
-    process.env.TX_AUTO_CANCEL_AFTER_DAYS || DEFAULT_AUTO_CANCEL_AFTER_DAYS
-  );
-
-  if (!Number.isFinite(raw) || raw <= 0) {
-    return DEFAULT_AUTO_CANCEL_AFTER_DAYS;
-  }
-
-  return Math.max(1, Math.floor(raw));
-}
-
-function buildAutoCancelAt(fromDate = new Date()) {
-  const base = fromDate instanceof Date ? fromDate : new Date();
-  const days = getAutoCancelAfterDays();
-
-  return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
-}
-
-function isAutoCancellableStatus(status) {
-  const s = normalizeStatus(status);
-
-  return [
-    "pending",
-    "pendingvalidation",
-    "pending_validation",
-    "initiated",
-    "awaiting_validation",
-    "awaiting_confirmation",
-    "processing",
-  ].includes(s);
-}
-
-function buildAutoCancelFields(status = "pending") {
-  if (!isAutoCancellableStatus(status)) {
-    return {
-      autoCancelAt: null,
-      autoCancelledAt: null,
-      autoCancelReason: "",
-      autoCancelLockAt: null,
-      autoCancelWorkerId: "",
-      lastAutoCancelError: "",
-    };
-  }
-
-  return {
-    autoCancelAt: buildAutoCancelAt(),
-    autoCancelledAt: null,
-    autoCancelReason: "",
-    autoCancelLockAt: null,
-    autoCancelWorkerId: "",
-    lastAutoCancelError: "",
-  };
-}
-
 function safeLog(level, message, meta = {}) {
   try {
     const payload = isPlainObject(meta) ? meta : {};
@@ -224,10 +164,6 @@ function safeSessionChain(query, session) {
   return session ? query.session(session) : query;
 }
 
-
-function maskSecret(v) {
-  return v ? "***" : undefined;
-}
 
 function resolveCountryForSource(body = {}) {
   return body.fromCountry || body.sourceCountry || "";
@@ -273,41 +209,6 @@ function getEffectivePricingId(body = {}) {
   ).trim();
 }
 
-function buildDebugBody(body = {}) {
-  return {
-    toEmail: body?.toEmail,
-    amount: body?.amount,
-    amountSource: body?.amountSource,
-    amountTarget: body?.amountTarget,
-    feeSource: body?.feeSource,
-    exchangeRate: body?.exchangeRate,
-    fxRateSourceToTarget: body?.fxRateSourceToTarget,
-    destination: body?.destination,
-    funds: body?.funds,
-    provider: body?.provider,
-    method: body?.method,
-    txType: body?.txType,
-    country: body?.country,
-    fromCountry: body?.fromCountry,
-    toCountry: body?.toCountry,
-    sourceCountry: body?.sourceCountry,
-    destinationCountry: body?.destinationCountry,
-    currency: body?.currency,
-    currencySource: body?.currencySource,
-    currencyTarget: body?.currencyTarget,
-    senderCurrencyCode: body?.senderCurrencyCode,
-    localCurrencyCode: body?.localCurrencyCode,
-    pricingId: body?.pricingId,
-    quoteId: body?.quoteId,
-    effectivePricingId: body?.effectivePricingId,
-    securityQuestion: body?.securityQuestion || body?.question,
-    securityAnswer: maskSecret(body?.securityAnswer || body?.securityCode),
-    recipientInfo: body?.recipientInfo,
-    meta: body?.meta,
-    metadata: body?.metadata,
-  };
-}
-
 function resolveFeesTreasurySeed() {
   const treasurySystemType = String(
     runtime.normalizeTreasurySystemType
@@ -343,12 +244,6 @@ async function initiateInternal(req, res, next) {
 
 
     const body = isPlainObject(req.body) ? req.body : {};
-
-    safeLog("info", "[TX INTERNAL] raw-body", {
-      body: buildDebugBody(body),
-      userId: req.user?.id || req.user?._id || null,
-      ip: req.ip || null,
-    });
 
     const {
       toEmail,
@@ -721,9 +616,9 @@ async function initiateInternal(req, res, next) {
       receiver.fullName ||
       cleanEmail;
 
-    const autoCancelFields = buildAutoCancelFields("pending");
+    const autoCancelFields = buildAutoCancelFields();
 
-    const txMetaBase = buildSafeMeta(meta, metadata, {
+    const txMetaBase = buildSafeMeta(clientAnnotations(metadata), clientAnnotations(meta), {
       entry: "transfer.pending",
       ownerUserId: senderUser._id,
       receiverUserId: receiver._id,
@@ -739,7 +634,7 @@ async function initiateInternal(req, res, next) {
 
     const txMeta = mergeEligibilityMetadata(txMetaBase, eligibilitySnapshot);
 
-    const txMetadataBase = buildSafeMeta(metadata, {
+    const txMetadataBase = buildSafeMeta(clientAnnotations(metadata), {
       provider: "paynoval",
       method: "INTERNAL",
       txType: body.txType || "TRANSFER",
@@ -841,7 +736,7 @@ async function initiateInternal(req, res, next) {
       amlStatus: amlSnapshot?.status || "passed",
 
       description: sanitize(description),
-      orderId: body.orderId || null,
+      orderId: sanitize(String(body.orderId || "")).slice(0, 64) || null,
 
       metadata: txMetadata,
       meta: txMeta,
@@ -951,7 +846,10 @@ async function initiateInternal(req, res, next) {
       await tx.save(sessOpts);
 
       /** Outbox sous la même session : annulée avec elle le cas échéant. */
-      await notifyTransactionEvent(tx, "initiated", sess, currencySourceISO);
+      // En revue, seul l'expéditeur est prévenu (`transactionNotificationService`).
+      await notifyTransactionEvent(tx, "initiated", sess, currencySourceISO, {
+        senderOnly: tx.status === "pending_review",
+      });
 
       /**
        * ⚠️ ÉVÉNEMENT DE DOMAINE — DANS LA TRANSACTION, ET C'EST TOUT L'INTÉRÊT.
@@ -1152,8 +1050,6 @@ async function initiateInternal(req, res, next) {
         rate: rateUsed,
       }),
       fundsReserved: true,
-      treasuryCreditedAtInitiate: false,
-      corridorLock: corridorLock.snapshot,
     });
   } catch (err) {
     // The transfer did not happen: the client keeps their code.
@@ -1165,9 +1061,8 @@ async function initiateInternal(req, res, next) {
       details: err?.details || null,
       status: err?.status || err?.statusCode || 500,
       stack: err?.stack,
-      body: buildDebugBody(req.body || {}),
+      facts: requestFacts(req.body),
       userId: req.user?.id || req.user?._id || null,
-      ip: req.ip || null,
     });
 
     await runtime.safeAbort(session);

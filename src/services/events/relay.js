@@ -58,11 +58,20 @@ const LOT = Math.min(500, Math.max(1, Number(process.env.EVENT_RELAY_BATCH || 10
 const BAIL_MS = Math.max(5000, Number(process.env.EVENT_RELAY_LEASE_MS || 30000));
 
 /**
- * Au-delà, on cesse de réessayer et on le DIT. On ne supprime pas : un
- * événement de conformité qu'on n'a pas su publier est une information, et la
- * jauge `event_relay_stuck` la rend visible.
+ * Seuil d'ALERTE, plus un arrêt (2026-12-24). Dix essais à une seconde
+ * d'intervalle abandonnaient l'événement après dix secondes de panne Redis,
+ * pour toujours. Le relais réessaie désormais sans fin, de plus en plus
+ * espacé ; passé ce seuil, la jauge `event_relay_stuck` le signale.
  */
 const TENTATIVES_MAX = Math.max(3, Number(process.env.EVENT_RELAY_MAX_ATTEMPTS || 10));
+
+/** Attente avant le prochain essai : 1 s, 2 s, 4 s… jusqu'à 10 minutes. */
+const RECUL_MAX_MS = 10 * 60 * 1000;
+
+function recul(tentatives) {
+  const n = Math.max(1, Number(tentatives) || 1);
+  return Math.min(RECUL_MAX_MS, 1000 * 2 ** Math.min(n - 1, 20));
+}
 
 let _modele = null;
 
@@ -91,7 +100,6 @@ async function reserver(limite) {
     const doc = await M.findOneAndUpdate(
       {
         publishedAt: null,
-        attempts: { $lt: TENTATIVES_MAX },
         $or: [{ claimedUntil: null }, { claimedUntil: { $lte: maintenant } }],
       },
       {
@@ -115,16 +123,24 @@ async function marquerPublie(id) {
   );
 }
 
-async function marquerEchec(id, err) {
+async function marquerEchec(evenement, err, now = Date.now()) {
   await modele().updateOne(
-    { _id: id },
+    { _id: evenement._id },
     {
       $set: {
         claimedBy: "",
-        claimedUntil: null,
+        claimedUntil: new Date(now + recul(evenement.attempts)),
         lastError: String(err?.message || err).slice(0, 2000),
       },
     }
+  );
+}
+
+/** Rend la réservation sans compter d'essai : c'est Redis qui manque, pas l'événement. */
+async function rendre(evenement) {
+  await modele().updateOne(
+    { _id: evenement._id },
+    { $set: { claimedBy: "", claimedUntil: null }, $inc: { attempts: -1 } }
   );
 }
 
@@ -142,31 +158,29 @@ async function tick({ logger = console } = {}) {
   let publies = 0;
   let echecs = 0;
 
-  for (const evenement of lot) {
+  for (let i = 0; i < lot.length; i += 1) {
+    const evenement = lot[i];
+
     try {
       const redisId = await stream.xadd(evenement);
 
       if (!redisId) {
-        /**
-         * Le transport a disparu entre la réservation et l'envoi. On libère le
-         * bail sans marquer publié : l'événement repartira. Ne PAS le marquer
-         * est tout l'intérêt de ce test.
-         */
-        await marquerEchec(evenement._id, new Error("TRANSPORT_INDISPONIBLE"));
-        echecs += 1;
-        continue;
+        // Redis a disparu en cours de lot : tout ce qui reste repart intact.
+        for (const restant of lot.slice(i)) await rendre(restant);
+        return { transport: false, publies, echecs, lus: lot.length };
       }
 
       await marquerPublie(evenement._id);
       publies += 1;
     } catch (err) {
-      await marquerEchec(evenement._id, err);
+      await marquerEchec(evenement, err);
       echecs += 1;
 
       logger.error?.("[events][relay] publication échouée", {
         eventId: String(evenement._id),
         name: evenement.name,
         attempts: evenement.attempts,
+        prochainEssaiMs: recul(evenement.attempts),
         message: err?.message,
       });
     }
@@ -175,7 +189,7 @@ async function tick({ logger = console } = {}) {
   return { transport: true, publies, echecs, lus: lot.length };
 }
 
-/** Combien d'événements ont épuisé leurs tentatives — jauge de supervision. */
+/** Combien d'événements résistent depuis longtemps — jauge `event_relay_stuck`. */
 async function bloques() {
   return modele().countDocuments({
     publishedAt: null,

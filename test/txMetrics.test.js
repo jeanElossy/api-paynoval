@@ -385,7 +385,7 @@ test("le compteur est RÉELLEMENT appelé depuis le chemin de production", () =>
     "../src/services/transactions/handlers/initiateExternalTransactions.js",
     "../src/services/transactions/handlers/confirmTransaction.js",
     "../src/services/transactions/handlers/cancelTransaction.js",
-    "../src/services/transactions/handlers/adminActions.js",
+    "../src/services/risk/reviewDecision.js",
     "../src/services/cancellation.service.js",
   ];
 

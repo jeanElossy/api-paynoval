@@ -10,8 +10,8 @@
  * - FAILED outbound  => release reserve OU refund sender si déjà capturé
  *
  * Sécurité :
- * - ignore les webhooks tardifs sur une transaction auto-annulée / finale
- * - bloque une confirmation provider si autoCancelAt est déjà dépassé
+ * - un verdict tardif qui contredit une transaction close est enregistré et alerté
+ * - une échéance dépassée n'empêche pas un paiement réel d'être réglé
  * - rend les webhooks idempotents via eventId dans webhookHistory
  */
 
@@ -43,6 +43,8 @@ const {
 } = require("../services/transactions/shared/helpers");
 const { returnOutboundFundsOnFailure } = require("../services/transactions/shared/outboundFailureFunds");
 const { checkSettlementIdentity } = require("../services/settlement/settlementIdentity");
+const { CONSEQUENCES, conflictTrace, lateVerdictConflict } = require("../services/settlement/lateVerdict");
+const { sendMoneyAlert } = require("../utils/alert");
 
 const {
   isOutboundExternalFlow,
@@ -276,22 +278,6 @@ function isFinalOrAutoCancelled(tx) {
   );
 }
 
-function isExpiredBeforeSettlement(tx) {
-  if (!tx?.autoCancelAt) return false;
-
-  const autoCancelDate = new Date(tx.autoCancelAt);
-
-  if (!Number.isFinite(autoCancelDate.getTime())) return false;
-  if (autoCancelDate > new Date()) return false;
-
-  return (
-    !tx.confirmedAt &&
-    !tx.executedAt &&
-    tx.fundsCaptured !== true &&
-    tx.beneficiaryCredited !== true
-  );
-}
-
 function resolveSourceCurrency(tx) {
   return String(
     tx?.senderCurrencySymbol ||
@@ -414,6 +400,49 @@ async function runReferralSync(tx, sessionOpts = {}) {
   }
 }
 
+/**
+ * Un règlement externe est un mouvement d'argent comme un autre (2026-12-24) :
+ * la surveillance et le rapprochement ne voyaient que les virements internes.
+ * Même session que le mouvement : l'un n'existe pas sans l'autre.
+ */
+function publishSettled({ tx, name, session, extra }) {
+  const inbound = isInboundExternalFlow(tx.flow);
+
+  return publishDomainEvent(
+    {
+      name,
+      aggregateId: String(tx._id),
+      occurredAt: new Date(),
+      payload: {
+        transactionId: String(tx._id),
+        reference: tx.reference || "",
+        // Dépôt : le titulaire est le destinataire, il n'y a pas d'expéditeur.
+        senderId: String((inbound ? tx.receiver : tx.sender) || tx.userId || ""),
+        amount: resolveGrossSource(tx),
+        currency: resolveSourceCurrency(tx),
+        mode: String(tx.mode || ""),
+        ...extra,
+      },
+    },
+    session
+  );
+}
+
+function publishConfirmed(tx, session) {
+  return publishSettled({
+    tx,
+    name: "transaction.confirmed.v1",
+    session,
+    extra: {
+      flow: tx.flow || "",
+      rail: String(tx.rail || ""),
+      provider: String(tx.provider || ""),
+      receiverId: String(tx.receiver || ""),
+      confirmedAt: (tx.confirmedAt || new Date()).toISOString(),
+    },
+  });
+}
+
 async function settleProcessingWebhook({
   tx,
   payload,
@@ -500,6 +529,7 @@ async function settleOutboundSuccess({
 
   await tx.save(sessOpts);
   await notifyParties(tx, "confirmed", session, notifyCurrency);
+  await publishConfirmed(tx, session);
 
   // Mise en file AVANT le commit : l'evenement de parrainage est solidaire de
   // la confirmation. Motif « outbox transactionnel » : voir l'en-tete de
@@ -587,6 +617,7 @@ async function settleInboundSuccess({
 
   await tx.save(sessOpts);
   await notifyParties(tx, "confirmed", session, notifyCurrency);
+  await publishConfirmed(tx, session);
 
   // Mise en file AVANT le commit : l'evenement de parrainage est solidaire de
   // la confirmation. Motif « outbox transactionnel » : voir l'en-tete de
@@ -643,6 +674,12 @@ async function settleFailureWebhook({
 
   await tx.save(sessOpts);
   await notifyParties(tx, "failed", session, notifyCurrency);
+  await publishSettled({
+    tx,
+    name: "transaction.failed.v1",
+    session,
+    extra: { errorCode: String(payload.reason || "PROVIDER_FAILURE").slice(0, 100), failedAt: new Date().toISOString() },
+  });
   return {
     statusCode: 200,
     body: {
@@ -796,6 +833,35 @@ async function settleExternalTransaction(payload = {}) {
       tx.providerReference = providerReference;
     }
 
+    const conflict = isFinalOrAutoCancelled(tx) ? lateVerdictConflict(tx, mapped) : null;
+
+    if (conflict) {
+      tx.metadata = { ...(tx.metadata || {}), settlementConflict: conflictTrace({ conflict, payload }) };
+      await tx.save(sessOpts);
+
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          recorded: true,
+          reason: conflict,
+          transactionId: tx._id.toString(),
+          status: tx.status,
+          eventId: payload.eventId || null,
+        },
+        alert: {
+          type: conflict,
+          transactionId: tx._id.toString(),
+          reference: tx.reference || "",
+          flow: tx.flow || "",
+          provider: tx.provider || "",
+          amount: resolveGrossSource(tx),
+          currency: resolveSourceCurrency(tx) || resolveTargetCurrency(tx),
+          consequence: CONSEQUENCES[conflict],
+        },
+      };
+    }
+
     if (isFinalOrAutoCancelled(tx)) {
       await tx.save(sessOpts);
       return {
@@ -814,24 +880,16 @@ async function settleExternalTransaction(payload = {}) {
       };
     }
 
-    if (isExpiredBeforeSettlement(tx)) {
-      tx.providerStatus = tx.providerStatus || "EXPIRED_PENDING_AUTO_CANCEL";
-      tx.lastAutoCancelError = "Webhook reçu après expiration autoCancelAt";
+    /**
+     * L'ÉCHÉANCE NE REFUSE PLUS UN PAIEMENT RÉEL (2026-12-24). Un succès reçu
+     * entre l'échéance et le passage du balayage était ignoré en 200 : le client
+     * avait payé, rien n'était crédité. Tant que la transaction est ouverte, le
+     * verdict du prestataire la règle.
+     */
 
-      await tx.save(sessOpts);
-      return {
-        statusCode: 200,
-        body: {
-          success: true,
-          ignored: true,
-          reason: "TRANSACTION_EXPIRED_PENDING_AUTO_CANCEL",
-          transactionId: tx._id.toString(),
-          status: tx.status,
-          providerStatus: tx.providerStatus,
-          autoCancelAt: tx.autoCancelAt || null,
-          eventId: payload.eventId || null,
-        },
-      };
+    // Second « en cours » : rien à écrire de plus, et ce n'est pas une erreur.
+    if (mapped === "PROCESSING" && tx.status === "processing") {
+      return settleProcessingWebhook({ tx, payload, sessOpts, session });
     }
 
     const sourceCurrency = resolveSourceCurrency(tx);
@@ -957,7 +1015,10 @@ async function settleExternalTransaction(payload = {}) {
       return result;
     });
 
-    return result;
+    // APRÈS le commit, et sans faire attendre le prestataire.
+    if (result.alert) void sendMoneyAlert(result.alert);
+
+    return { statusCode: result.statusCode, body: result.body };
   } catch (err) {
     await abortAndEnd(session);
     throw err;

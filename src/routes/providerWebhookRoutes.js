@@ -1,20 +1,13 @@
 "use strict";
 
 const express = require("express");
-const rateLimit = require("express-rate-limit");
-const crypto = require("crypto");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
+const { timingSafeEqualStr } = require("../utils/internalTokens");
 
 const { providerWebhookController } = require("../controllers/providerWebhookController");
 const config = require("../config");
 
 const router = express.Router();
-
-function timingSafeEqualStr(a, b) {
-  const aa = Buffer.from(String(a || "").trim(), "utf8");
-  const bb = Buffer.from(String(b || "").trim(), "utf8");
-  if (!aa.length || !bb.length || aa.length !== bb.length) return false;
-  return crypto.timingSafeEqual(aa, bb);
-}
 
 function getInternalTokens() {
   const legacy = String(process.env.INTERNAL_TOKEN || config.internalToken || "").trim();
@@ -56,12 +49,9 @@ function buildWebhookRateKey(req) {
   const provider = String(req.params?.provider || req.body?.provider || "unknown").trim();
   const rail = String(req.params?.rail || req.body?.rail || "unknown").trim();
 
-  const forwardedFor = req.headers["x-forwarded-for"];
-  const forwardedIp = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
-  const ip =
-    String(forwardedIp || "")
-      .split(",")[0]
-      .trim() || req.ip || "unknown-ip";
+  // `req.ip` seul : il suit `trust proxy`. L'en-tête `X-Forwarded-For` lu tel
+  // quel laissait l'appelant changer d'identité à chaque requête (2026-12-24).
+  const ip = req.ip || "unknown-ip";
 
   return `${ip}:${rail}:${provider}`;
 }
@@ -72,7 +62,8 @@ function buildWebhookRateKey(req) {
  * - JSON propre
  * - skip pour trusted internal calls
  */
-const providerWebhookLimiter = rateLimit({
+const providerWebhookLimiter = sharedRateLimit({
+  prefix: "rl:tx-core-webhook:",
   windowMs: 5 * 60 * 1000,
   max: Number(process.env.PROVIDER_WEBHOOK_RATE_MAX || 300),
   standardHeaders: true,

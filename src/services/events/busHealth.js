@@ -305,6 +305,19 @@ function registerMetrics(metrics) {
     },
   });
 
+  // Annoncées dans `relay.js` depuis l'origine, jamais branchées (2026-12-24).
+  metrics.registerAsyncGauge({
+    name: "event_relay_stuck",
+    help: "Événements que le relais ne parvient pas à publier malgré ses essais répétés.",
+    collect: async (g) => g.set(await require("./relay").bloques()),
+  });
+
+  metrics.registerAsyncGauge({
+    name: "event_relay_pending",
+    help: "Événements écrits en base et pas encore publiés sur le bus.",
+    collect: async (g) => g.set(await require("./relay").enAttente()),
+  });
+
   metrics.registerAsyncGauge({
     name: "event_consumer_present",
     help:

@@ -44,52 +44,44 @@
  */
 
 const logger = require("../utils/logger");
+const { normalizeCurrency } = require("../utils/currency");
 const {
   screenTransactionCounterparties,
 } = require("../services/risk/sanctionsScreening");
 
 /**
- * Plafond d'une contribution anonyme.
+ * Plafond d'une contribution sans compte, PAR DEVISE (2026-12-24).
  *
- * ⚠️ Une valeur par défaut existe DÉLIBÉRÉMENT, et elle est basse. La règle B.2
- * dit qu'une donnée financière absente arrête l'opération ; ici l'absence de
- * réglage ne doit pas ouvrir un plafond infini, ce qui serait le repli
- * silencieux le plus coûteux du fichier. Le défaut est donc restrictif, et il
- * s'annonce au premier appel.
+ * Il valait 250 000 sans dire de quoi : 250 000 F CFA (environ 550 $ CA), mais
+ * aussi 250 000 $ CA. Les valeurs ci-dessous représentent le même ordre de
+ * grandeur. Une devise sans plafond est REFUSÉE (règle B.2).
+ *
+ * `PUBLIC_COLLECTION_MAX_AMOUNT_<DEVISE>` remplace une valeur ; l'ancienne
+ * `PUBLIC_COLLECTION_MAX_AMOUNT` ne vaut plus que pour le F CFA, sa devise.
  */
-const PLAFOND_DEFAUT = 250000;
+const PLAFOND_DEFAUT = Object.freeze({ XOF: 250000, XAF: 250000, CAD: 500, USD: 400, EUR: 350 });
 
-let plafondAnnonce = false;
+function plafond(devise, env = process.env) {
+  if (!Object.prototype.hasOwnProperty.call(PLAFOND_DEFAUT, devise)) return null;
+  const brut = env[`PUBLIC_COLLECTION_MAX_AMOUNT_${devise}`] || (devise === "XOF" ? env.PUBLIC_COLLECTION_MAX_AMOUNT : "");
+  const valeur = Number(String(brut || "").trim() || NaN);
+  return Number.isFinite(valeur) && valeur > 0 ? valeur : PLAFOND_DEFAUT[devise];
+}
 
-function plafond() {
-  const brut = String(process.env.PUBLIC_COLLECTION_MAX_AMOUNT || "").trim();
-  const valeur = Number(brut);
-  const configure = brut !== "" && Number.isFinite(valeur) && valeur > 0;
-  const retenu = configure ? valeur : PLAFOND_DEFAUT;
-
-  if (!plafondAnnonce) {
-    plafondAnnonce = true;
-
-    /**
-     * Règle B.6 : les journaux disent la vérité, avec la conséquence. Un
-     * plafond hérité d'un défaut doit être visible, pas deviné.
-     */
-    logger[configure ? "info" : "warn"](
-      configure
-        ? `[collections][aml] plafond de contribution publique : ${retenu}`
-        : `[collections][aml] PUBLIC_COLLECTION_MAX_AMOUNT non réglée — ` +
-            `plafond par défaut de ${retenu} appliqué. Toute contribution ` +
-            `au-dessus sera REFUSÉE.`
-    );
-  }
-
-  return retenu;
+/** Un seul refus : l'invité n'apprend pas quel contrôle l'a arrêté. */
+function refuser(res) {
+  return res.status(403).json({
+    success: false,
+    code: "SCREENING_BLOCKED",
+    error: "Cette contribution ne peut pas être acceptée.",
+  });
 }
 
 async function publicCollectionAml(req, res, next) {
   const corps = req.body || {};
   const montant = Number(corps.amount);
-  const limite = plafond();
+  const devise = normalizeCurrency(corps.currency);
+  const limite = plafond(devise);
 
   if (!Number.isFinite(montant) || montant <= 0) {
     return res.status(400).json({
@@ -99,10 +91,19 @@ async function publicCollectionAml(req, res, next) {
     });
   }
 
+  if (limite === null) {
+    logger.warn("[collections][aml] devise sans plafond invité — refusée", { devise });
+    return res.status(403).json({
+      success: false,
+      code: "PUBLIC_COLLECTION_CURRENCY",
+      error: "Cette devise n'est pas acceptée sans compte PayNoval.",
+    });
+  }
+
   if (montant > limite) {
     logger.warn("[collections][aml] contribution au-dessus du plafond public", {
       limite,
-      devise: String(corps.currency || ""),
+      devise,
     });
 
     return res.status(403).json({
@@ -134,6 +135,9 @@ async function publicCollectionAml(req, res, next) {
         phone: String(corps.phoneNumber || ""),
         country: String(corps.country || ""),
       },
+      guest: true,
+      amount: montant,
+      currencyCode: devise,
       body: corps,
       phoneNumber: String(corps.phoneNumber || ""),
       destinationCountryISO: String(corps.country || ""),
@@ -162,11 +166,28 @@ async function publicCollectionAml(req, res, next) {
       nbHits: Array.isArray(criblage.hits) ? criblage.hits.length : 0,
     });
 
-    return res.status(403).json({
-      success: false,
-      code: "SCREENING_BLOCKED",
-      error: "Cette contribution ne peut pas être acceptée.",
+    return refuser(res);
+  }
+
+  /**
+   * « À REVOIR » N'EST PAS « PROPRE » (2026-12-24). Ce verdict n'était pas lu :
+   * le paiement passait. Un invité n'a ni compte, ni dossier de revue, ni moyen
+   * de fournir une pièce : on n'encaisse pas. Rien ne lui a été débité.
+   */
+  if (criblage?.reviewRequired) {
+    logger.warn("[collections][aml] contribution non vérifiable — refusée", {
+      reason: criblage.reason || "REVIEW_REQUIRED",
+      consequence: "aucun débit ; l'invité peut créer un compte et payer connecté",
     });
+
+    if (criblage.reason === "SUMSUB_TM_COUNTERPARTY_NAME_MISSING") {
+      return res.status(400).json({
+        success: false,
+        code: "PAYER_NAME_REQUIRED",
+        error: "Indiquez votre nom complet pour contribuer.",
+      });
+    }
+    return refuser(res);
   }
 
   req.publicCollectionScreening = {
@@ -180,3 +201,4 @@ async function publicCollectionAml(req, res, next) {
 
 module.exports = publicCollectionAml;
 module.exports.PLAFOND_DEFAUT = PLAFOND_DEFAUT;
+module.exports.plafond = plafond;

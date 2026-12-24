@@ -175,6 +175,9 @@ module.exports = function buildCollectionIntentModel(conn) {
       settlementReference: { type: String, default: "", trim: true },
       settledAt: { type: Date, default: null },
 
+      /** Annonces au backend refusées ou perdues — l'équipe est alertée à la troisième. */
+      announceAttempts: { type: Number, default: 0, min: 0 },
+
       confirmedAt: { type: Date, default: null },
 
       requestId: { type: String, default: "", trim: true },

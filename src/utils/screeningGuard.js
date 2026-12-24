@@ -159,6 +159,11 @@ function inspecterCriblage(env = process.env) {
    */
   const fermeture = estVrai(env.SANCTIONS_SCREENING_FAIL_CLOSED);
 
+  /** « Sumsub » sans ses clés n'interroge personne : le nom ne suffit pas. */
+  const clesManquantes =
+    fournisseur === "sumsub" &&
+    !(String(env.SUMSUB_APP_TOKEN || "").trim() && String(env.SUMSUB_SECRET_KEY || "").trim());
+
   /** Les rails externes réellement configurés — voir `PREFIXES_RAILS`. */
   const rails = railsBranches(env);
 
@@ -173,6 +178,7 @@ function inspecterCriblage(env = process.env) {
     actif,
     fournisseur,
     reel,
+    clesManquantes,
     fermeture,
     strict,
     production,
@@ -199,6 +205,17 @@ class ScreeningGuardError extends Error {
  */
 function assertScreeningReady(env = process.env, logger = console) {
   const etat = inspecterCriblage(env);
+
+  if (etat.reel && etat.clesManquantes) {
+    logger.error?.(
+      "❌ Criblage sanctions : fournisseur « sumsub » choisi SANS ses clés " +
+        "(SUMSUB_APP_TOKEN, SUMSUB_SECRET_KEY) — CONSÉQUENCE : " +
+        (etat.fermeture
+          ? "chaque opération criblée sera REFUSÉE."
+          : "chaque appel échoue et l'opération PASSE sans contrôle.")
+    );
+    return etat;
+  }
 
   if (etat.reel) {
     logger.info?.(

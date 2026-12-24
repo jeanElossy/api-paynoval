@@ -18,7 +18,7 @@
  */
 
 const express = require("express");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const { body, query } = require("express-validator");
 
 const { protect } = require("../middleware/authMiddleware");
@@ -49,7 +49,8 @@ function seauUtilisateur(req) {
   return id ? `u:${String(id)}` : `ip:${req.ip || "inconnu"}`;
 }
 
-const limiteurEnvoi = rateLimit({
+const limiteurEnvoi = sharedRateLimit({
+  prefix: "rl:tx-core-otp-send:",
   windowMs: 15 * 60 * 1000,
   max: 20,
   standardHeaders: true,
@@ -62,7 +63,8 @@ const limiteurEnvoi = rateLimit({
   },
 });
 
-const limiteurLecture = rateLimit({
+const limiteurLecture = sharedRateLimit({
+  prefix: "rl:tx-core-otp-read:",
   windowMs: 60 * 1000,
   max: 60,
   standardHeaders: true,

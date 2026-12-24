@@ -41,7 +41,7 @@ function limitSection() {
 
 function velocitySection() {
   const start = CODE.indexOf("getUserTransactionsStats(");
-  const end = CODE.indexOf("const userQuestions", start);
+  const end = CODE.indexOf("Number(stats.lastHour", start);
   assert.ok(start > 0 && end > start, "la lecture des statistiques de vélocité est introuvable");
   return CODE.slice(start, end);
 }

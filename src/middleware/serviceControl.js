@@ -159,30 +159,6 @@ function describeFixed(features, { userField = "userId", currencyField = null, p
   };
 }
 
-/** POST /internal-payments — by kind; admin adjustments are the remediation tool. */
-const INTERNAL_PAYMENT_FEATURES = Object.freeze({
-  bonus: ["referral.payout"],
-  cashback: ["referral.payout"],
-  purchase: ["money.transfer.internal"],
-  cagnotte_participation: ["cagnotte.participate"],
-  cagnotte_withdrawal: ["cagnotte.vault_withdraw"],
-});
-
-function describeInternalPayment(req) {
-  const b = req.body || {};
-  const features = INTERNAL_PAYMENT_FEATURES[String(b.kind || "").trim()];
-  if (!features) return null; // adjustment_credit / adjustment_debit: staff remediation, never blocked
-  return {
-    features: [...features],
-    providers: [],
-    countries: [],
-    currencies: uniq([currencyOf(b.currencySymbol || b.currency)]),
-    userId: b.fromUserId ? String(b.fromUserId) : null,
-    platform: null,
-    versionGate: false,
-  };
-}
-
 /* -------------------------------------------------------------------------- */
 /* Decision                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -274,7 +250,5 @@ module.exports = {
   describeInitiate,
   describeConfirm,
   describeFixed,
-  describeInternalPayment,
   toCountryIso,
-  INTERNAL_PAYMENT_FEATURES,
 };

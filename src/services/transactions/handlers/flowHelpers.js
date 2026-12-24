@@ -422,9 +422,43 @@ function resolveCurrencies({ body = {}, normCur, country = "" }) {
   return { currencySourceISO, currencyTargetISO };
 }
 
-function buildExternalMetadata({ flow, provider, body = {}, extra = {} }) {
-  const safeBody = redactSensitiveFields(body);
+/** Les seules annotations qu'un client peut poser sur sa transaction. */
+const CLIENT_ANNOTATIONS = Object.freeze([
+  "screen",
+  "source",
+  "fundsUi",
+  "destinationUi",
+  "methodType",
+  "txType",
+  "transactionType",
+  "cardTopUpTransactionId",
+]);
 
+/**
+ * Annotations d'affichage du client, réduites à une liste blanche de textes
+ * courts (2026-12-24).
+ *
+ * `meta` et `metadata` étaient recopiés en entier. Or le moteur y range ses
+ * propres repères : un client pouvait envoyer `meta.sandbox: true` et sortir sa
+ * transaction du rapprochement comptable, ou écrire `metadata.execution`, que la
+ * reprise des versements relit. Stripe borne de même les métadonnées, et ne les
+ * relit jamais pour décider.
+ */
+function clientAnnotations(value) {
+  const out = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+
+  for (const key of CLIENT_ANNOTATIONS) {
+    const raw = value[key];
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const text = raw.trim().slice(0, 80);
+    if (key === "source" && /sandbox/i.test(text)) continue;
+    out[key] = text;
+  }
+  return out;
+}
+
+function buildExternalMetadata({ flow, provider, body = {}, extra = {} }) {
   return sanitizePlainObject({
     provider,
     providerSelected: provider,
@@ -436,7 +470,6 @@ function buildExternalMetadata({ flow, provider, body = {}, extra = {} }) {
     txType: body.txType || body.transactionType || null,
     action: body.action || null,
     flow,
-    requestSnapshot: safeBody,
     ...extra,
   });
 }
@@ -467,6 +500,7 @@ function buildExternalMeta({ senderUser = null, receiverUser = null, body = {}, 
 }
 
 module.exports = {
+  clientAnnotations,
   OUTBOUND_EXTERNAL_FLOWS,
   INBOUND_EXTERNAL_FLOWS,
   resolveExternalFlow,

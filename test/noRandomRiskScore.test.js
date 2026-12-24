@@ -54,23 +54,15 @@ const FICHIERS_AML = [
  * se fait désactiver au premier faux positif — emportant avec lui la protection
  * qu'il apportait.
  *
- * `middleware/aml.js` en contient un LÉGITIME : il tire au sort LAQUELLE des
- * questions de sécurité de l'utilisateur sera posée. L'imprévisibilité y est la
- * propriété recherchée, l'exact inverse d'un score.
+ * Le seul usage légitime — tirer au sort la question secrète posée au client —
+ * a disparu avec ce défi (2026-12-24).
  *
- * Ce garde épingle donc l'usage connu par son contexte, et fait échouer TOUT
+ * Ce garde épingle les usages connus par leur contexte, et fait échouer TOUT
  * ajout. Un nouveau `Math.random` sur le chemin AML devra être justifié ici,
  * explicitement, pour passer.
  */
 const USAGES_LEGITIMES = Object.freeze({
-  "src/middleware/aml.js": [
-    {
-      motif: /const qIdx = Math\.floor\(Math\.random\(\) \* userQuestions\.length\);/,
-      raison:
-        "choix de la question de sécurité à poser — l'imprévisibilité est la " +
-        "propriété voulue, ce n'est pas une notation",
-    },
-  ],
+  "src/middleware/aml.js": [],
   "src/services/aml.js": [],
   "src/services/risk/riskScore.js": [],
   "src/services/risk/velocity.js": [],

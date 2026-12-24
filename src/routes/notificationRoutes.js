@@ -35,12 +35,20 @@ router.get(
   '/',
   protect,
   asyncHandler(async (req, res) => {
-    const notifs = await getNotificationModel()
-      .find({ recipient: req.user.id })
+    // Par pages (2026-12-24) : la réponse portait TOUT l'historique, sans borne.
+    // `before` = date de la dernière notification reçue, comme `hasMore` de Stripe.
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    const before = new Date(String(req.query.before || ''));
+    const filter = { recipient: req.user.id };
+    if (!Number.isNaN(before.getTime())) filter.createdAt = { $lt: before };
+
+    const rows = await getNotificationModel()
+      .find(filter)
       .sort({ createdAt: -1 })
+      .limit(limit + 1)
       .lean();
 
-    res.json({ success: true, data: notifs });
+    res.json({ success: true, data: rows.slice(0, limit), hasMore: rows.length > limit });
   })
 );
 

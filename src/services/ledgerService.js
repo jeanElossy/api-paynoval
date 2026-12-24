@@ -952,7 +952,7 @@ async function debitReceiverFunds({ transaction, receiverId, amount, currency, s
   return wallet;
 }
 
-async function refundSenderFunds({ transaction, senderId, amount, currency, session = null }) {
+async function refundSenderFunds({ transaction, senderId, amount, currency, refundId = null, session = null }) {
   assertTransactionLike(transaction);
   assertUserWalletModel();
   const mode = modeOfTransaction(transaction);
@@ -973,19 +973,10 @@ async function refundSenderFunds({ transaction, senderId, amount, currency, sess
    * compensation — symétrique du crédit au bénéficiaire.
    */
   /**
-   * ⚠️ AUCUN `dedupScope` ICI, ET C'EST DÉLIBÉRÉ.
-   *
-   * Un remboursement n'est pas garanti unique par transaction : deux
-   * remboursements partiels du même montant sur la même transaction sont une
-   * opération légitime. Une portée réduite à « refundSenderFunds » les rendrait
-   * indiscernables et l'index REFUSERAIT le second — un faux rejet sur le
-   * chemin de l'argent, aussi grave qu'un doublon.
-   *
-   * Pour protéger ce chemin, il faut d'abord que l'appelant transmette
-   * l'identité du remboursement (l'identifiant de la demande, `TxRefundRequest`)
-   * jusqu'ici : la portée deviendra `refundSenderFunds:<refundRequestId>`. Tant
-   * qu'elle n'est pas disponible dans cette signature, mieux vaut pas de clé
-   * qu'une clé fausse.
+   * `refundId` (l'identifiant de la demande) porte l'unicité : le MÊME
+   * remboursement ne passe pas deux fois. Sans lui, aucune clé — deux
+   * remboursements distincts du même montant seraient confondus, et l'index
+   * refuserait le second.
    */
   await postDoubleEntry({
     mode,
@@ -993,6 +984,7 @@ async function refundSenderFunds({ transaction, senderId, amount, currency, sess
     reference: transaction.reference,
     entryType: "REFUND",
     context: "refundSenderFunds",
+    dedupScope: refundId ? `refundSenderFunds:${String(refundId)}` : null,
     legs: transferLegs({
       from: {
         accountType: "SYSTEM_CLEARING",
@@ -1229,6 +1221,76 @@ async function creditTreasuryRevenue({
   };
 }
 
+/**
+ * CONTRE-PASSER les revenus d'une transaction remboursée (2026-12-24).
+ *
+ * Le montant vient du GRAND LIVRE, jamais d'un appelant : on inverse ce qui a
+ * été écrit, au centime. Le revenu attendu (barème figé sur la transaction) doit
+ * s'y trouver — sinon on s'arrête, plutôt que de rembourser à découvert.
+ */
+async function reverseTreasuryRevenue({ transaction, session = null }) {
+  assertTransactionLike(transaction);
+  const mode = modeOfTransaction(transaction);
+
+  const booked = await ledgerEntryModel()
+    .find({
+      transactionId: transaction._id,
+      accountType: "TREASURY",
+      direction: "CREDIT",
+      entryType: { $in: ["FEE_REVENUE", "FX_REVENUE"] },
+    })
+    .session(hasRealTransaction(session, getUsersConn, getTxConn) ? session : null)
+    .lean();
+
+  const revenue = buildTreasuryRevenueBreakdown(transaction.pricingSnapshot || {});
+  const expected = [revenue?.feeRevenue, revenue?.fxRevenue].filter((line) => Number(line?.treasuryAmount || 0) > 0);
+
+  if (booked.length !== expected.length) {
+    const err = new Error(
+      `Revenus illisibles au grand livre (${booked.length} écrits, ${expected.length} attendus) : rien n'est remboursé.`
+    );
+    err.code = "TREASURY_REVENUE_UNREADABLE";
+    err.status = 409;
+    throw err;
+  }
+
+  const reversed = [];
+
+  for (const entry of booked) {
+    const amount = Number(entry.amount?.toString?.() ?? entry.amount);
+    const { treasuryUserId, treasurySystemType } = entry.metadata || {};
+
+    await debitSystemWallet({ treasuryUserId, treasurySystemType, amount, currency: entry.currency, session });
+
+    await postDoubleEntry({
+      mode,
+      transactionId: transaction._id,
+      reference: transaction.reference,
+      entryType: "REVERSAL",
+      context: "reverseTreasuryRevenue",
+      dedupScope: `reverseTreasuryRevenue:${entry.entryType}`,
+      legs: transferLegs({
+        from: { accountType: "TREASURY", accountId: entry.accountId, userId: entry.userId || null },
+        to: { accountType: "SYSTEM_CLEARING", accountId: systemClearingAccountId(entry.currency), userId: null },
+        amount,
+        currency: entry.currency,
+      }),
+      metadata: {
+        stage: "refund",
+        reversedEntryType: entry.entryType,
+        reversedEntryId: String(entry._id),
+        treasurySystemType,
+        flow: transaction.flow || null,
+      },
+      session,
+    });
+
+    reversed.push({ entryType: entry.entryType, amount, currency: entry.currency });
+  }
+
+  return reversed;
+}
+
 async function chargeCancellationFee({
   transaction,
   senderId,
@@ -1397,132 +1459,6 @@ async function chargeCancellationFee({
   return out;
 }
 
-
-/**
- * ============================================================================
- * PAIEMENTS INTERNES — L'ÉCRITURE COMPTABLE QUI MANQUAIT
- * ============================================================================
- *
- * ── Le défaut ────────────────────────────────────────────────────────────────
- * `controllers/internalPaymentsController.js` déplaçait des portefeuilles par
- * `TxWalletBalance.debit` et `.credit` **sans écrire une seule ligne au grand
- * livre**. Le fichier ne contenait aucune occurrence de « ledger ».
- *
- * Ce chemin n'est pas marginal : c'est celui où aboutit `POST /api/v1/pay` du
- * backend principal, via `transactionsService.createInternalPayment` →
- * `POST /api/v1/internal-payments`. De l'argent bougeait donc réellement, sans
- * contrepartie comptable.
- *
- * Deux invariants tombaient d'un coup :
- *   · **2** — le grand livre fait foi, le solde n'en est qu'une projection. Une
- *     projection qui bouge sans que sa source bouge n'est plus une projection ;
- *   · **4** — toute écriture financière est auditable. Il n'y avait rien à
- *     auditer.
- *
- * ── Pourquoi une primitive ici, et pas des appels dans le contrôleur ────────
- * Parce qu'un contrôleur n'a pas à connaître le nommage des comptes.
- * `userWalletAccountId` et `systemClearingAccountId` ne sont pas exportés, et
- * c'est délibéré : le jour où la nomenclature change, elle doit changer à un
- * seul endroit. Le contrôleur dit *quel argent a bougé* ; ce module décide
- * *comment il se book*.
- *
- * ── La forme des écritures ──────────────────────────────────────────────────
- * Chaque côté passe par **SYSTEM_CLEARING**, comme le font déjà
- * `captureSenderReserve` et `creditReceiverFunds`. Un virement interne produit
- * donc deux paires équilibrées plutôt qu'une seule ligne d'un portefeuille à
- * l'autre. Ce n'est pas un détour : un débit sans crédit correspondant se
- * constate alors comme un **solde de compensation non nul**, c'est-à-dire un
- * état observable, plutôt que comme un trou invisible.
- *
- * ── Idempotence ─────────────────────────────────────────────────────────────
- * `dedupScope` distinct par côté : un rejeu de la requête ne peut pas doubler
- * l'écriture, l'index unique partiel `dedupKey_unique_partial` la refuse. C'est
- * l'invariant 3, et il s'appuie sur un index que seul `npm run indexes:ledger`
- * pose — voir `BENCHMARKS.md` §8.2.
- *
- * ⚠️ À APPELER DANS LA MÊME SESSION que les mouvements de portefeuille. Hors
- * transaction, un échec entre les deux laisserait précisément l'incohérence que
- * cette fonction existe pour empêcher.
- */
-async function postInternalPaymentEntries({
-  transaction,
-  debit = null,
-  credit = null,
-  session = null,
-}) {
-  assertTransactionLike(transaction);
-  const mode = modeOfTransaction(transaction);
-
-  if (!debit && !credit) {
-    throw new Error(
-      "postInternalPaymentEntries : ni débit ni crédit. Un mouvement d'argent " +
-        "sans côté n'existe pas — appeler cette fonction pour rien masquerait " +
-        "un chemin qui ne book rien."
-    );
-  }
-
-  if (debit) {
-    const cur = normalizeCurrency(debit.currency);
-    const amt = normalizePositiveAmount(debit.amount, cur);
-    const from = normalizeObjectIdLike(debit.userId, "debit.userId");
-
-    await postDoubleEntry({
-      mode,
-      transactionId: transaction._id,
-      reference: transaction.reference,
-      entryType: "USER_DEBIT",
-      context: "internalPayment.debit",
-      dedupScope: "internalPayment.debit",
-      legs: transferLegs({
-        from: {
-          accountType: "USER_WALLET",
-          accountId: userWalletAccountId(from, cur),
-          userId: from,
-        },
-        to: {
-          accountType: "SYSTEM_CLEARING",
-          accountId: systemClearingAccountId(cur),
-          userId: null,
-        },
-        amount: amt,
-        currency: cur,
-      }),
-      metadata: { stage: "internal-payment", mode: debit.mode || null },
-      session,
-    });
-  }
-
-  if (credit) {
-    const cur = normalizeCurrency(credit.currency);
-    const amt = normalizePositiveAmount(credit.amount, cur);
-    const to = normalizeObjectIdLike(credit.userId, "credit.userId");
-
-    await postDoubleEntry({
-      mode,
-      transactionId: transaction._id,
-      reference: transaction.reference,
-      entryType: "USER_CREDIT",
-      context: "internalPayment.credit",
-      dedupScope: "internalPayment.credit",
-      legs: transferLegs({
-        from: {
-          accountType: "SYSTEM_CLEARING",
-          accountId: systemClearingAccountId(cur),
-          userId: null,
-        },
-        to: {
-          accountType: "USER_WALLET",
-          accountId: userWalletAccountId(to, cur),
-          userId: to,
-        },
-        amount: amt,
-        currency: cur,
-      }),
-      metadata: { stage: "internal-payment", mode: credit.mode || null },
-      session,
-    });
-  }
-}
 
 /**
  * ============================================================================
@@ -1985,10 +1921,10 @@ module.exports = {
   debitReceiverFunds,
   refundSenderFunds,
   creditTreasuryRevenue,
+  reverseTreasuryRevenue,
   chargeCancellationFee,
   createLedgerEntry,
   filtreRelectureDedup,
-  postInternalPaymentEntries,
   settlementObjectIdFromReference,
   postCagnotteLotEntries,
   postCagnotteVaultWithdrawalEntries,

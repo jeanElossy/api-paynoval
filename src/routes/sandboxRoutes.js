@@ -15,7 +15,7 @@ const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
 const requireInternalAuth = require("../middleware/internalAuth");
 const controller = require("../controllers/sandboxController");
-const rateLimit = require("express-rate-limit");
+const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 
 const router = express.Router();
 
@@ -24,8 +24,8 @@ const router = express.Router();
  * le même compteur à tous les partenaires. Posés après `protect`.
  */
 const perAccount = (name, max) =>
-  rateLimit({
-    name,
+  sharedRateLimit({
+    prefix: `rl:tx-core-${name}:`,
     windowMs: 60 * 1000,
     max,
     keyGenerator: (req) => String(req.user?._id || req.user?.id),
