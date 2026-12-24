@@ -84,6 +84,10 @@ const deviceSchema = new mongoose.Schema(
       enrolledAt: { type: Date, default: null },
       revokedAt: { type: Date, default: null },
     },
+
+    /** Dernier code PayNoval saisi pour un paiement — écrit par paynoval-backend, LU ici. */
+    paymentCodeAt: { type: Date, default: null },
+
     notes: { type: String, trim: true, default: "", maxlength: 2000 },
   },
   {

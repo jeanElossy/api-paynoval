@@ -84,6 +84,30 @@ test("a bound device must sign; an unbound device of a bound account is refused"
   assert.equal(decideSignature({ deviceSigningKey: { publicKey: "x", revokedAt: new Date() }, userHasBoundDevice: false, message: "m" }).code, "SCA_NONE");
 });
 
+test("⚠️ un appareil lié puis bloqué garde la signature obligatoire pour tout le compte", async () => {
+  const { requireTransactionSignature } = require("../src/middleware/requireTransactionSignature");
+  const devices = [{ user: "u1", status: "blocked", signingKey: { publicKey: "AAAA", revokedAt: null } }];
+
+  // Même lecture qu'en base : chaque condition posée par le garde est appliquée.
+  const Device = {
+    exists: async (filter) =>
+      devices.some(
+        (d) =>
+          d.user === filter.user &&
+          (filter.status === undefined || d.status !== filter.status.$ne) &&
+          typeof d.signingKey.publicKey === "string" &&
+          d.signingKey.revokedAt === filter["signingKey.revokedAt"]
+      ),
+  };
+  const run = (user) =>
+    new Promise((resolve) =>
+      requireTransactionSignature({ Device })({ user: { _id: user }, device: null, headers: {}, body: { amount: 10 } }, {}, resolve)
+    );
+
+  assert.equal((await run("u1"))?.code, "SCA_DEVICE_NOT_BOUND");
+  assert.equal(await run("u2"), undefined);
+});
+
 test("the check runs before idempotency on /initiate", () => {
   const routes = fs.readFileSync(path.join(__dirname, "..", "src", "routes", "transactionsRoutes.js"), "utf8");
   const start = routes.indexOf('router.post(\n  "/initiate"');

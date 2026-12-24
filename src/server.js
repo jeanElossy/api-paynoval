@@ -1599,6 +1599,9 @@ async function bootstrap() {
       const ticketLine = require("./services/payoutRecipients/verificationTicket").describeTicketReadiness();
       if (ticketLine.includes("⚠️")) logger.warn(ticketLine);
       else logger.info(ticketLine);
+      const codeLine = require("./services/security/paymentCode").paymentCodeStartupLine();
+      if (codeLine.includes("⚠️")) logger.warn(codeLine);
+      else logger.info(codeLine);
     } catch (err) {
       logger.error(`❌ Annonce de la vérification du nom du titulaire impossible : ${err?.message || err}`);
     }

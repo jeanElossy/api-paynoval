@@ -872,12 +872,47 @@ async function consumeQuote({
   throw diagnostiquerEchec(devis, { userId, requete: request, maintenant });
 }
 
+/**
+ * REND un devis consommé par une demande refusée « à confirmer » (2026-12-24).
+ *
+ * Le devis est consommé AVANT ces refus. La demande confirmée est une autre
+ * intention, donc une autre clé d'idempotence : elle trouvait un devis « déjà
+ * utilisé », et le premier envoi vers un numéro mobile money ne pouvait jamais
+ * aboutir. Aucune transaction n'existe à ce moment : le prix reste promis, pour
+ * sa durée d'origine, jamais plus.
+ *
+ * La clé d'idempotence du refus est dans le filtre : le devis d'une autre
+ * demande n'est jamais rendu.
+ * @returns {Promise<boolean>} devis de nouveau utilisable
+ */
+async function reopenQuote({ userId, idempotencyKey, model, now = Date.now() }) {
+  const cle = String(idempotencyKey || "").trim();
+  const proprietaire = String(userId || "").trim();
+  if (!cle || !proprietaire) return false;
+
+  const Quote = model || modelePricingQuote();
+  const filtre = { userId: proprietaire, status: "USED", usedByIdempotencyKey: cle };
+  const requete = Quote.findOne(filtre);
+  const devis = quoteDocToPlain(await (typeof requete?.lean === "function" ? requete.lean() : requete));
+
+  const expiresAt = new Date(new Date(devis?.createdAt ?? NaN).getTime() + LOCK_TTL_MIN * 60 * 1000);
+  if (!(expiresAt.getTime() > now)) return false;
+
+  const rendu = await Quote.findOneAndUpdate(
+    { ...filtre, quoteId: devis.quoteId },
+    { $set: { status: "ACTIVE", expiresAt, usedAt: null, usedByReference: null, usedByIdempotencyKey: null } },
+    { returnDocument: "after" }
+  );
+  return Boolean(rendu);
+}
+
 module.exports = {
   buildRequest,
   validateRequest,
   computeFullQuote,
   lockQuote,
   consumeQuote,
+  reopenQuote,
   buildPayloadFromQuote,
   buildQuoteResponsePayload,
   buildPublicQuotePayload,

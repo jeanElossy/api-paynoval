@@ -12,6 +12,8 @@ const runtime = require("../shared/runtime");
 const { reservePromotion } = require("../../promotions/promotionRedemption");
 const { openStepUpReview } = require("../../risk/stepUpReview");
 const { getLimitService } = require("../../limits/limitService");
+const { assertPaymentCode, isPaymentCodeEnforced } = require("../../security/paymentCode");
+const { hasPaidReceiver } = require("../../security/knownPayee");
 const { operationsOfTransaction, railOfTransaction } = require("../../limits/limitUsage");
 const { publishDomainEvent } = require("../../events/publisher");
 
@@ -34,6 +36,7 @@ const {
 const {
   pickBodyPricingInput,
   resolvePricingPayload,
+  reopenRefusedQuote,
   extractPricingBundle,
   buildInitiationMoney,
 } = require("../shared/pricing");
@@ -893,9 +896,23 @@ async function initiateInternal(req, res, next) {
      * ou tombent ensemble. Rien n'en sort — ni réseau, ni réponse HTTP, ni
      * journal d'audit.
      */
+    const knownPayee =
+      isPaymentCodeEnforced() && (await hasPaidReceiver({ Transaction, senderId: senderUser._id, receiverId: receiver._id }));
+
     const tx = await runtime.runInTransaction(session, async (sess) => {
       const sessOpts = runtime.maybeSessionOpts(sess);
       const txSession = sessOpts.session || null;
+      const assertCode = (transactionId = null) =>
+        assertPaymentCode({
+          userId: senderUser._id,
+          deviceId: req.device?._id,
+          knownPayee,
+          amount: amountSourceStd,
+          currency: currencySourceISO,
+          transactionId,
+          idempotencyKey: resolvePersistedIdempotencyKey(req, body),
+          session: txSession,
+        });
       const assertWithinLimits = (transactionId = null) =>
         getLimitService().assertWithinLimits({
           userId: senderUser._id,
@@ -906,7 +923,10 @@ async function initiateInternal(req, res, next) {
           transactionId,
           session: txSession,
         });
-      if (!txSession) await assertWithinLimits();
+      if (!txSession) {
+        await assertWithinLimits();
+        await assertCode();
+      }
 
       const [tx] = await Transaction.create([txDoc], sessOpts);
 
@@ -919,7 +939,10 @@ async function initiateInternal(req, res, next) {
       });
 
       // Plafonds revérifiés ICI, où deux envois simultanés se suivent (2026-12-23).
-      if (txSession) await assertWithinLimits(tx._id);
+      if (txSession) {
+        await assertWithinLimits(tx._id);
+        await assertCode(tx._id);
+      }
 
       tx.fundsReserved = true;
       tx.fundsReservedAt = new Date();
@@ -1148,6 +1171,7 @@ async function initiateInternal(req, res, next) {
     });
 
     await runtime.safeAbort(session);
+    await reopenRefusedQuote({ err, req });
     next(err);
   } finally {
     await runtime.safeEndSession(session);

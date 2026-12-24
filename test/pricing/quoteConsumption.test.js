@@ -145,7 +145,7 @@ function fauxModele(doc) {
 
     findOne(requete) {
       const trouve =
-        etat.doc && etat.doc.quoteId === requete.quoteId ? etat.doc : null;
+        etat.doc && correspond(etat.doc, requete) ? etat.doc : null;
 
       return { lean: async () => trouve };
     },
@@ -453,4 +453,57 @@ test("sans identité, aucune consommation n'est possible", async () => {
     }),
     (err) => err.status === 401
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Un refus « à confirmer » REND le devis (2026-12-24)                         */
+/* -------------------------------------------------------------------------- */
+
+const { reopenQuote, LOCK_TTL_MIN } = require("../../src/services/pricing/quoteService");
+const { CONFIRMABLE_REFUSALS, reopenRefusedQuote } = require("../../src/services/transactions/shared/pricing");
+
+const demande = (model, cle) => consumeQuote({ quoteId: "q-1", userId: "u-1", request: { ...REQUETE }, idempotencyKey: cle, model });
+
+test("⚠️ premier envoi confirmé : le même devis sert sous la NOUVELLE clé", async () => {
+  const model = fauxModele(devisActif({ createdAt: new Date() }));
+  await demande(model, "cle-refusee");
+  // La faute d'origine : sans rendre le devis, la demande confirmée est refusée.
+  await assert.rejects(demande(model, "cle-confirmee"), (e) => e.code === "QUOTE_ALREADY_USED");
+
+  assert.equal(await reopenQuote({ userId: "u-1", idempotencyKey: "cle-refusee", model }), true);
+  assert.equal((await demande(model, "cle-confirmee")).status, "USED");
+  await assert.rejects(demande(model, "cle-tierce"), (e) => e.code === "QUOTE_ALREADY_USED");
+});
+
+test("un devis rendu garde sa durée d'ORIGINE ; expiré, il n'est pas rendu", async () => {
+  const createdAt = new Date(Date.now() - 2 * 60 * 1000);
+  const model = fauxModele(devisActif({ createdAt }));
+  await demande(model, "cle-1");
+  await reopenQuote({ userId: "u-1", idempotencyKey: "cle-1", model });
+  const rendu = model.etat.doc;
+  assert.equal(new Date(rendu.expiresAt).getTime(), createdAt.getTime() + LOCK_TTL_MIN * 60 * 1000);
+
+  const vieux = fauxModele(devisActif({ createdAt: new Date(Date.now() - (LOCK_TTL_MIN + 1) * 60 * 1000) }));
+  await demande(vieux, "cle-1");
+  assert.equal(await reopenQuote({ userId: "u-1", idempotencyKey: "cle-1", model: vieux }), false);
+});
+
+test("le devis d'une AUTRE demande, d'un autre compte ou sans clé n'est jamais rendu", async () => {
+  const model = fauxModele(devisActif({ createdAt: new Date() }));
+  await demande(model, "cle-1");
+  assert.equal(await reopenQuote({ userId: "u-1", idempotencyKey: "cle-2", model }), false);
+  assert.equal(await reopenQuote({ userId: "u-2", idempotencyKey: "cle-1", model }), false);
+  assert.equal(await reopenQuote({ userId: "u-1", idempotencyKey: "", model }), false);
+});
+
+test("seuls les refus à confirmer rendent le devis ; une panne ne remplace pas le refus", async () => {
+  const req = { user: { id: "u-1" }, idempotencyKey: "cle-1", body: {} };
+  const vus = [];
+  const reopen = async (p) => (vus.push(p), true);
+  for (const code of CONFIRMABLE_REFUSALS) assert.equal(await reopenRefusedQuote({ err: { code }, req }, { reopen }), true);
+  assert.deepEqual(vus[0], { userId: "u-1", idempotencyKey: "cle-1" });
+  assert.equal(await reopenRefusedQuote({ err: { code: "INSUFFICIENT_FUNDS" }, req }, { reopen }), false);
+  assert.equal(await reopenRefusedQuote({ err: { status: 500 }, req }, { reopen }), false);
+  const panne = async () => { throw new Error("base coupée"); };
+  assert.equal(await reopenRefusedQuote({ err: { code: CONFIRMABLE_REFUSALS[0] }, req }, { reopen: panne }), false);
 });

@@ -212,8 +212,8 @@ test("les trois sorties d'argent revérifient APRÈS la réservation, dans sa tr
       return src.indexOf(text);
     };
     const reserved = at("await reserveSenderFunds({");
-    const before = at("if (!txSession) await assertWithinLimits();");
-    const after = at("if (txSession) await assertWithinLimits(tx._id);");
+    const before = at("if (!txSession) {\n        await assertWithinLimits();\n        await assertCode();\n");
+    const after = at("if (txSession) {\n        await assertWithinLimits(tx._id);\n        await assertCode(tx._id);\n");
     const created = src.lastIndexOf("Transaction.create(", reserved);
     assert.ok(src.lastIndexOf("runInTransaction(session", before) > 0 && before < created && created < reserved && reserved < after, file);
     assert.ok(after < src.indexOf("tx.fundsReserved = true;", reserved), `${file} : avant de déclarer les fonds réservés`);

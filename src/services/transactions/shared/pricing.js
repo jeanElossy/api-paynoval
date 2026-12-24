@@ -361,6 +361,28 @@ async function resolvePricingPayload({
   return computePricingQuote({ pricingInput });
 }
 
+/** Refus qui attendent une CONFIRMATION du client : rien n'est créé, il va renvoyer le même envoi. */
+const CONFIRMABLE_REFUSALS = Object.freeze(["NEW_RECIPIENT_CONFIRMATION_REQUIRED", "PAYMENT_CODE_REQUIRED"]);
+
+/**
+ * À appeler dans le `catch` d'une initiation, APRÈS l'annulation de la
+ * transaction Mongo : le devis redevient utilisable (`quoteService.reopenQuote`).
+ * Un échec ici se journalise sans remplacer le refus : le client redemandera un prix.
+ */
+async function reopenRefusedQuote({ err, req }, { reopen = null } = {}) {
+  if (!CONFIRMABLE_REFUSALS.includes(err?.code)) return false;
+  const { resolvePersistedIdempotencyKey } = require("../../../utils/idempotencyKeys");
+  try {
+    return await (reopen || require("../../pricing/quoteService").reopenQuote)({
+      userId: String(req.user?.id || req.user?._id || "").trim(),
+      idempotencyKey: resolvePersistedIdempotencyKey(req, req.body),
+    });
+  } catch (error) {
+    logger?.error?.("[TX-CORE][PRICING] devis non rendu après un refus à confirmer", { message: error?.message });
+    return false;
+  }
+}
+
 /**
  * Les montants d'une initiation, tels que l'UTILISATEUR a le droit de les lire.
  *
@@ -392,5 +414,7 @@ module.exports = {
   pickBodyPricingInput,
   computePricingQuote,
   resolvePricingPayload,
+  CONFIRMABLE_REFUSALS,
+  reopenRefusedQuote,
   extractPricingBundle,
 };

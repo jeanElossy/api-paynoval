@@ -47,10 +47,16 @@ function requireTransactionSignature({ Device: injected } = {}) {
       const Device = injected || getDeviceModel();
 
       const deviceSigningKey = req.device?.signingKey || null;
+      /**
+       * Un appareil lié puis BLOQUÉ compte encore : le bloquer, qui ne demande
+       * aucun mot de passe, ne doit jamais lever la signature obligatoire
+       * (2026-12-24, audit mobile). Seuls le mot de passe à la désactivation ou
+       * au retrait de l'appareil la lèvent
+       * (`paynoval-backend/services/devices/deviceProtection.js`).
+       */
       const userHasBoundDevice = Boolean(
         await Device.exists({
           user: userId,
-          status: { $ne: "blocked" },
           "signingKey.publicKey": { $type: "string" },
           "signingKey.revokedAt": null,
         })

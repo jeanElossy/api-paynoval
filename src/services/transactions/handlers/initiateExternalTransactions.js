@@ -41,6 +41,7 @@ const {
 const {
   pickBodyPricingInput,
   resolvePricingPayload,
+  reopenRefusedQuote,
   extractPricingBundle,
   buildInitiationMoney,
 } = require("../shared/pricing");
@@ -79,6 +80,7 @@ const { submitExternalExecution } = require("./submitExternalExecution");
 const claimService = require("../../transferClaims/claimService");
 const { claimLinkBase } = require("../../transferClaims/claimSms");
 const { assertWithdrawalToOwnPhone } = require("../withdrawOwnership");
+const { assertPaymentCode } = require("../../security/paymentCode");
 const { assertRecipientAccountExists } = require("../../payoutRecipients/recipientAccountGate");
 const { normalizeE164 } = require("../../transferClaims/claimRules");
 const { toE164 } = require("../../../utils/phone");
@@ -881,6 +883,12 @@ async function initiateOutboundExternal(req, res, next) {
      * porte le numéro) ; le retrait vers soi n'est pas concerné.
      */
     let recipientIdentity = null;
+    /**
+     * Bénéficiaire déjà payé (`security/paymentCode.js`). Un retrait mobile money ne va
+     * qu'au numéro du compte (`assertWithdrawalToOwnPhone`) ; une carte reste inconnue :
+     * le code est alors toujours demandé.
+     */
+    let knownPayee = operationType === "WITHDRAW" && flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT;
 
     // Garde-fou du premier envoi, version Interac (même plafond, même confirmation).
     if (isInteracTransfer) {
@@ -889,6 +897,7 @@ async function initiateOutboundExternal(req, res, next) {
         mode: resolveUserMode(senderUser),
         contact: interacContact,
       });
+      knownPayee = !isFirstTransfer;
       assessFirstTransfer({
         isFirstTransfer,
         amount: pricingCtx.amountSourceStd,
@@ -903,6 +912,7 @@ async function initiateOutboundExternal(req, res, next) {
         mode: resolveUserMode(senderUser),
         phoneE164: claimPhoneE164,
       });
+      knownPayee = !isFirstTransfer;
       assessFirstTransfer({
         isFirstTransfer,
         amount: pricingCtx.amountSourceStd,
@@ -1014,7 +1024,21 @@ async function initiateOutboundExternal(req, res, next) {
           transactionId,
           session: txSession,
         });
-      if (!txSession) await assertWithinLimits();
+      const assertCode = (transactionId = null) =>
+        assertPaymentCode({
+          userId: senderUser._id,
+          deviceId: req.device?._id,
+          knownPayee,
+          amount: pricingCtx.amountSourceStd,
+          currency: currencySourceISO,
+          transactionId,
+          idempotencyKey: resolvePersistedIdempotencyKey(req, body),
+          session: txSession,
+        });
+      if (!txSession) {
+        await assertWithinLimits();
+        await assertCode();
+      }
 
       const [tx] = await Transaction.create(
         [
@@ -1177,7 +1201,10 @@ async function initiateOutboundExternal(req, res, next) {
       });
 
       // Plafonds revérifiés ICI, où deux envois simultanés se suivent (2026-12-23).
-      if (txSession) await assertWithinLimits(tx._id);
+      if (txSession) {
+        await assertWithinLimits(tx._id);
+        await assertCode(tx._id);
+      }
 
       tx.fundsReserved = true;
       tx.fundsReservedAt = new Date();
@@ -1396,6 +1423,7 @@ async function initiateOutboundExternal(req, res, next) {
     });
 
     await safeAbort(session);
+    await reopenRefusedQuote({ err, req });
     next(err);
   } finally {
     await safeEndSession(session);

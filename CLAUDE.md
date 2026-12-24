@@ -321,6 +321,16 @@ Télévirements internationaux à déclarer à CANAFE (EFTR) — sources CANAFE 
 - **Nouveau téléphone (2026-12-23)** : `newPhoneLimit.js` (pur). Tant que `User.newPhoneUntil` (écrit par le backend) n'est pas passé, le TOTAL sorti depuis `newPhoneSince`, tous rails, opérations et cagnottes confondus, est plafonné à `NEW_PHONE_SHARE` (10 %, à confirmer par la conformité) du plus petit plafond 24 h de sortie de la devise ; dépôts libres. Refus `LIMIT_NEW_PHONE` ; `GET /limits` rend `newPhone { currency, limit, used, remaining, until }`. Date illisible ⇒ refus. Contrat : `../docs/architecture/sign-in-new-phone.md`.
 - Gardes : `test/limits/*.test.js` ; envois simultanés sur une vraie base : `test-concurrency/limits.concurrency.test.js`.
 
+## Code PayNoval au paiement — depuis le 2026-12-24
+
+Contrat et mise en service : [`../docs/architecture/payment-code-and-device-integrity.md`](../docs/architecture/payment-code-and-device-integrity.md). Éteint tant que `PAYMENT_CODE_ENFORCED` ne vaut pas exactement `true`, annoncé au démarrage.
+
+- `services/security/paymentCode.js` (décision pure + lecture) et `knownPayee.js` : refus `428 PAYMENT_CODE_REQUIRED` pour un bénéficiaire nouveau ou un cumul élevé sans code récent. Un code couvre UN paiement, 5 minutes.
+- Appelé DANS la transaction Mongo, après la réserve, aux trois sorties d'argent : toute nouvelle sortie doit le faire aussi. Hors transaction Mongo, contrôlé avant toute écriture, sauf rejeu d'un paiement déjà créé.
+- **Devis rendu** : un refus À CONFIRMER (428) consommait le devis avant d'être levé ; le second envoi échouait, et le premier envoi vers un numéro mobile money ne pouvait jamais aboutir. `reopenRefusedQuote` (`transactions/shared/pricing.js`) le rend, après l'annulation de la transaction.
+- Une signature d'un appareil bloqué est refusée (`middleware/requireTransactionSignature.js`).
+- Gardes : `test/paymentCode.test.js`, `test/pricing/quoteConsumption.test.js`, `test-concurrency/paymentCode.concurrency.test.js`.
+
 ## Contrôle de service — depuis le 2026-10-17
 
 Contrat : [`../docs/architecture/service-control.md`](../docs/architecture/service-control.md). Tx-Core est l'**autorité sur l'argent** : il lit l'état écrit par le backend, en lecture seule, sur sa connexion Users (`services/serviceControl/readModels.js` refuse toute écriture), cache 5 s.

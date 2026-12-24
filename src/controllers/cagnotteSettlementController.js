@@ -72,6 +72,7 @@ const {
 const { computeCagnottePricing, TX_TYPES } = require("../services/cagnotte/participationPricing");
 const { assertSupportedCagnotteCurrency } = require("../services/cagnotte/currencies");
 const { getLimitService } = require("../services/limits/limitService");
+const { PAYMENT_CODE_EXEMPTIONS, assertPaymentCode, isPaymentCodeEnforced } = require("../services/security/paymentCode");
 const {
   openPosition,
   getPosition,
@@ -648,6 +649,22 @@ const settleCagnotteParticipation = asyncHandler(async (req, res) => {
         amount: gross,
         session,
       });
+
+      /**
+       * Code PayNoval (`security/paymentCode.js`). Le backend dit de quel appareil
+       * vient le paiement, ou pourquoi personne n'est devant l'écran (échéance d'un
+       * mandat que le code a déjà confirmé). Ni l'un ni l'autre : code exigé.
+       */
+      if (isPaymentCodeEnforced() && !PAYMENT_CODE_EXEMPTIONS.includes(req.body?.paymentCode?.exempt)) {
+        await assertPaymentCode({
+          userId,
+          deviceId: req.body?.paymentCode?.deviceId,
+          knownPayee: Boolean(await Settlement.exists({ userId, cagnotteId, status: "confirmed" }).session(session)),
+          amount: gross,
+          currency: S,
+          session,
+        });
+      }
 
       let treasuryWallet = null;
 
