@@ -77,7 +77,7 @@ function resolveRequestId(incoming) {
 }
 
 /**
- * `randomUUID` est disponible sur Node 20, la cible du dépôt. Le repli couvre
+ * `randomUUID` est disponible sur Node 22, la cible du dépôt. Le repli couvre
  * les environnements où l'API manquerait : mieux vaut un identifiant moins
  * élégant que pas d'identifiant du tout.
  */

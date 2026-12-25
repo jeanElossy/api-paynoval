@@ -393,6 +393,8 @@ function createErrorTracking({ loadSdk, dsn, environment, release, logger }) {
          */
         tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0),
         beforeSend: (event) => safely(() => scrubEvent(event), null),
+        // Sans ceci, Sentry 11 envoie les mesures en continu et IGNORE la ligne suivante (mesuré le 2026-12-25).
+        traceLifecycle: "static",
         beforeSendTransaction: (event) => safely(() => scrubEvent(event), null),
         beforeBreadcrumb: (crumb) => safely(() => scrubBreadcrumb(crumb), null),
       });

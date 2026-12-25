@@ -17,6 +17,7 @@ function normCurrency(v) {
 
 const { serializeTransaction } = require("./transactionSerializer");
 const { MODE_VALUES } = require("../utils/accountMode");
+const { refuseClosingWithHeldFunds } = require("../services/transactions/shared/heldFundsGuard");
 
 function normalizeMixedObject(v) {
   return isPlainObject(v) ? v : null;
@@ -1015,6 +1016,10 @@ transactionSchema.set("toJSON", {
 // transaction. Outside a request (a cron), it stays null.
 transactionSchema.pre("validate", function attachRequestId() {
   if (this.isNew && !this.requestId) this.requestId = currentRequestId();
+});
+
+transactionSchema.pre("save", function keepNoHeldFunds() {
+  refuseClosingWithHeldFunds(this);
 });
 
 transactionSchema.pre("validate", function () {

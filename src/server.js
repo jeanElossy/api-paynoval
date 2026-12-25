@@ -59,11 +59,15 @@ const {
   errorTrackingStatus,
   setupExpressErrorHandler: setupSentryExpressErrorHandler,
 } = require("./services/errorTracking");
+const { shutdownTelemetry, startTelemetry } = require("./services/telemetry");
 
 {
   const rapport = envStartupReport();
   console[rapport.level === "warn" ? "warn" : "log"](rapport.message);
 }
+
+/* Journaux regroupés et suivi d'une demande. AVANT Express : les outils se branchent au chargement. */
+startTelemetry({ service: "tx-core" });
 
 /**
  * ═══ FRONTIÈRE DES MONDES — AVANT TOUT LE RESTE ═══════════════════════════
@@ -2187,6 +2191,7 @@ const graceful = async (signal) => {
       }
     } catch (_) {}
 
+    await shutdownTelemetry();
     process.exit(0);
   } catch (e) {
     logger.error("Erreur shutdown:", e);

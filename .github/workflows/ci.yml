@@ -47,23 +47,16 @@ permissions:
 
 jobs:
   test:
-    name: Tests (Node ${{ matrix.node }})
+    name: Tests
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        # 20.x est la version DÉCLARÉE dans `engines` — donc celle qui tourne en
-        # production. 22.x est celle des postes de développement. Tester les deux
-        # est le seul moyen de voir la dérive avant qu'elle ne casse un déploiement.
-        node: ["20.x", "22.x"]
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: ${{ matrix.node }}
+          # Celle de `engines` et du Dockerfile : `test/runtimeVersion.test.js` le vérifie.
+          node-version: "22.x"
           cache: npm
 
       # `npm ci` et non `npm install` : il installe EXACTEMENT le lockfile et
@@ -83,7 +76,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20.x"
+          node-version: "22.x"
           cache: npm
 
       - run: npm ci

@@ -30,6 +30,8 @@ const SECRET_ASSIGNMENT =
   /(["']?\b(?:password|passwd|pwd|passcode|pin|pincode|otp|otpCode|twoFaCode|securityAnswer|securityCode|validationCode|cvv|cvc|token|accessToken|refreshToken|idToken|secret|clientSecret|apiKey|api_key|authorization|cookie)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}\]]+)/gi;
 
 const RULES = Object.freeze([
+  // Un jeton dans le CHEMIN d'une adresse vaut autorisation (lien de vérification, de réinitialisation, d'invitation).
+  [/(\/(?:demo-invitations\/signup|demo-invitations|sandbox\/3ds|verify-email|verify-phone|reset-password)\/)[^/?#\s"'\\]+/g, "$1[jeton]"],
   [/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, `Bearer ${REDACTED}`],
   [SECRET_ASSIGNMENT, `$1${REDACTED}`],
   [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "[jwt]"],
