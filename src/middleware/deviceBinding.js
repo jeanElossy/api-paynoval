@@ -63,6 +63,25 @@ function resolveDeviceId({ payload = null, headers = {} } = {}) {
   };
 }
 
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * AUCUN ORDRE SANS TÉLÉPHONE CONNU (2026-12-25, test d'intrusion). Un jeton
+ * qui ne désigne aucun appareil n'était contrôlé nulle part : sa session
+ * n'apparaissait pas dans « Mes appareils » et ne pouvait pas y être bloquée.
+ *
+ * Pratique suivie (Revolut, N26 ; DSP2, élément de possession). La règle vise
+ * toute ÉCRITURE d'un client, pas une liste de routes : une route ajoutée
+ * demain est couverte. Lire reste possible, l'app affiche le compte avant
+ * d'avoir enregistré le téléphone. Le personnel a sa session révocable
+ * (`sessionRevocation.js`). Même règle au backend (`requireBoundDevice.js`).
+ *
+ * @returns {boolean} vrai si la requête doit être refusée
+ */
+function lacksRequiredDevice({ deviceId = null, method, isStaff = false } = {}) {
+  return !deviceId && !isStaff && !READ_METHODS.has(String(method || "").toUpperCase());
+}
+
 /**
  * L'appareil trouvé autorise-t-il ce jeton ?
  *
@@ -146,6 +165,7 @@ function buildDeviceQuery(deviceIdRaw, userId) {
 
 module.exports = {
   resolveDeviceId,
+  lacksRequiredDevice,
   evaluateDeviceBinding,
   buildDeviceQuery,
 };

@@ -21,7 +21,7 @@ if (process.env.NODE_ENV !== "production") {
   }
 }
 
-const { readSessionRefusal } = require("./sessionRevocation");
+const { isStaffRole, readSessionRefusal } = require("./sessionRevocation");
 const jwt = require("jsonwebtoken");
 const createError = require("http-errors");
 const asyncHandler = require("express-async-handler");
@@ -31,6 +31,7 @@ const mongoose = require("mongoose");
 const { getUsersConn } = require("../config/db");
 const {
   resolveDeviceId,
+  lacksRequiredDevice,
   evaluateDeviceBinding,
   buildDeviceQuery,
 } = require("./deviceBinding");
@@ -673,6 +674,14 @@ exports.protect = asyncHandler(async (req, _res, next) => {
 
   if (binding.mismatch) {
     return next(createError(401, "Appareil incohérent avec le jeton"));
+  }
+
+  if (lacksRequiredDevice({ deviceId: binding.deviceId, method: req.method, isStaff: isStaffRole(user.role) })) {
+    return next(
+      createError(403, "Ce téléphone n'est pas encore enregistré. Rien n'est parti. Rouvrez l'application, puis réessayez.", {
+        code: "DEVICE_REQUIRED",
+      })
+    );
   }
 
   if (binding.deviceId) {

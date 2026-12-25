@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 
 const {
   resolveDeviceId,
+  lacksRequiredDevice,
   evaluateDeviceBinding,
   buildDeviceQuery,
 } = require("../src/middleware/deviceBinding");
@@ -49,6 +50,25 @@ test("aucun appareil désigné : pas de contrôle à faire", () => {
   // contrôle est additif, il ne casse pas ce qui n'est pas lié.
   assert.equal(resolveDeviceId({ payload: {}, headers: {} }).deviceId, null);
   assert.equal(resolveDeviceId({}).deviceId, null);
+});
+
+test("⚠️ un client sans appareil ne donne aucun ordre, mais peut lire (2026-12-25)", () => {
+  for (const method of ["POST", "put", "PATCH", "DELETE", "", undefined]) {
+    assert.equal(lacksRequiredDevice({ deviceId: null, method }), true, String(method));
+  }
+  for (const method of ["GET", "head", "OPTIONS"]) {
+    assert.equal(lacksRequiredDevice({ deviceId: null, method }), false, method);
+  }
+  assert.equal(lacksRequiredDevice({ deviceId: "d1", method: "POST" }), false);
+  assert.equal(lacksRequiredDevice({ deviceId: null, method: "POST", isStaff: true }), false);
+});
+
+test("`protect` applique cette règle avant de poser l'identité", () => {
+  const src = SOURCE;
+  const rule = src.indexOf("if (lacksRequiredDevice({");
+  const device = src.indexOf("if (binding.deviceId) {");
+  assert.ok(rule > 0 && rule < device && device < src.indexOf("req.user = mapUserToReqUser(user);", rule));
+  assert.match(src.slice(rule, rule + 420), /createError\(403[\s\S]*code: "DEVICE_REQUIRED"/);
 });
 
 test("un appareil inconnu est REFUSÉ", () => {
