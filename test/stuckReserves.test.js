@@ -72,7 +72,8 @@ const closed = (fields) => ({ status: "cancelled", fundsReserved: true, amount: 
 
 /** Écritures en partie double d'un type donné, comme au grand livre. */
 const legs = (entryType, amount = 4000) => ["DEBIT", "CREDIT"].map((direction) => ({ entryType, direction, amount }));
-const RESERVED = legs("RESERVE");
+const RESERVED = { entries: legs("RESERVE") };
+const ledger = (...types) => ({ entries: ["RESERVE", ...types].flatMap((type) => legs(type)) });
 
 test("fermée sans être partie chez le prestataire, réservation seule au grand livre ⇒ à rendre", () => {
   for (const status of ["failed", "cancelled"]) {
@@ -93,17 +94,17 @@ test("le moindre doute ⇒ à examiner, jamais rendu", () => {
     "envoi en vol": [closed({ metadata: { execution: { inFlight: true } } }), RESERVED, "PROVIDER_UNCONFIRMED"],
     "référence prestataire": [closed({ providerReference: "abc" }), RESERVED, "PROVIDER_UNCONFIRMED"],
     "accepté par le prestataire": [closed({ metadata: { execution: { submittedAt: "x", providerResponse: { ok: true } } } }), RESERVED, "PROVIDER_UNCONFIRMED"],
-    "déjà rendue au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_RELEASE")], "LEDGER_SEQUEL"],
-    "déjà capturée au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_CAPTURE")], "LEDGER_SEQUEL"],
-    "réservation introuvable": [closed(), [], "NO_RESERVE_ENTRY"],
-    "montant différent au grand livre": [closed(), legs("RESERVE", 3500), "AMOUNT_MISMATCH"],
+    "déjà rendue au grand livre": [closed(), ledger("RESERVE_RELEASE"), "LEDGER_SEQUEL"],
+    "déjà capturée au grand livre": [closed(), ledger("RESERVE_CAPTURE"), "LEDGER_SEQUEL"],
+    "réservation introuvable": [closed(), { entries: [] }, "NO_RESERVE_ENTRY"],
+    "montant différent au grand livre": [closed(), { entries: legs("RESERVE", 3500) }, "AMOUNT_MISMATCH"],
     "fonds capturés": [closed({ fundsCaptured: true }), RESERVED, "FUNDS_MOVED"],
     "bénéficiaire crédité": [closed({ beneficiaryCredited: true }), RESERVED, "FUNDS_MOVED"],
     "réserve déjà rendue": [closed({ reserveReleased: true }), RESERVED, "RETURNED"],
-    "transaction vide": [{}, [], "NOTHING_HELD"],
+    "transaction vide": [{}, {}, "NOTHING_HELD"],
   };
-  for (const [name, [tx, entries, code]] of Object.entries(doubts)) {
-    const decision = decideStuckReserve(tx, entries);
+  for (const [name, [tx, facts, code]] of Object.entries(doubts)) {
+    const decision = decideStuckReserve(tx, facts);
     assert.equal(decision.action, "review", name);
     assert.equal(decision.code, code, name);
     assert.ok(decision.reason, name);
@@ -129,7 +130,7 @@ const sent = (fields, response) =>
     mode: "live",
     flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
     reference: "PNV-EXT-1",
-    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, provider: "monerails", ...response } } },
+    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, uncertain: false, ...response } } },
     ...fields,
   });
 const order = (canonicalStatus, clientReference = "PNV-EXT-1") => ({ canonicalStatus, clientReference });
@@ -137,8 +138,9 @@ const found = (...orders) => ({ outcome: "ok", found: true, ...(orders.length > 
 
 test("un envoi parti ne se rend jamais sans la réponse du prestataire", () => {
   assert.equal(decideStuckReserve(sent(), RESERVED).action, "verify");
+  assert.equal(decideStuckReserve(sent({ metadata: { execution: { inFlight: true, startedAt: "2026-12-25T10:00:00Z" } } }), RESERVED).action, "verify", "arrêt pendant l'appel");
   // Personne à qui poser la question : ancien prestataire, simulation, carte.
-  const cannotAsk = [sent({}, { provider: "orange" }), sent({ mode: "sandbox" }), sent({ flow: "PAYNOVAL_TO_CARD_PAYOUT" }), sent({ reference: null })];
+  const cannotAsk = [sent({}, { uncertain: undefined }), sent({ mode: "sandbox" }), sent({ flow: "PAYNOVAL_TO_CARD_PAYOUT" }), sent({ reference: null })];
   for (const tx of cannotAsk) assert.equal(decideStuckReserve(tx, RESERVED).code, "PROVIDER_UNCONFIRMED");
 
   for (const verdict of ["NOT_SENT", "REFUSED"]) assert.equal(decideStuckReserve(sent(), RESERVED, verdict).action, "release", verdict);
@@ -147,15 +149,60 @@ test("un envoi parti ne se rend jamais sans la réponse du prestataire", () => {
     assert.deepEqual([decision.action, decision.code], ["review", `PROVIDER_${verdict}`]);
   }
   // Le verdict ne remplace aucun autre contrôle.
-  assert.equal(decideStuckReserve(sent(), [...RESERVED, ...legs("RESERVE_CAPTURE")], "NOT_SENT").code, "LEDGER_SEQUEL");
+  assert.equal(decideStuckReserve(sent(), ledger("RESERVE_CAPTURE"), "NOT_SENT").code, "LEDGER_SEQUEL");
 });
 
 test("un envoi simulé par nos anciens adaptateurs n'est jamais parti ⇒ à rendre", () => {
-  const orange = { provider: "orange", message: "Orange mock payout accepted" };
+  const orange = { uncertain: undefined, message: "Orange mock payout accepted" };
   assert.equal(decideStuckReserve(sent({ providerReference: "ORANGE_PAYOUT_1_ab" }, orange), RESERVED).action, "release");
   for (const message of ["Orange payout accepted", "orange mock payout accepted", "xOrange mock payout accepted", null]) {
-    assert.equal(decideStuckReserve(sent({}, { provider: "orange", message }), RESERVED).action, "review", String(message));
+    assert.equal(decideStuckReserve(sent({}, { uncertain: undefined, message }), RESERVED).action, "review", String(message));
   }
+  assert.equal(decideStuckReserve(sent({}, { mock: true }), RESERVED).action, "release", "marque écrite par l'exécuteur");
+  assert.equal(decideStuckReserve(sent({}, { mock: false }), RESERVED).action, "verify");
+});
+
+/** Un envoi créé avant le 24 décembre 2026 : l'app a fourni la référence, Tx-Core l'a recopiée. */
+const unsent = (createdAt, fields) => closed({ mode: "live", flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT", reference: "PNV-EXT-1", providerReference: "PNV-EXT-1", createdAt, ...fields });
+
+test("notre propre référence recopiée ne prouve aucun envoi", () => {
+  const NOVEMBER = "2026-11-25T01:03:00Z";
+  const DECEMBER = "2026-12-15T16:15:00Z";
+
+  // Aucun prestataire réel n'existait en novembre.
+  assert.equal(decideStuckReserve(unsent(NOVEMBER), RESERVED).action, "release");
+  // Depuis Monerails, l'absence de trace ne suffit pas : on lui demande.
+  assert.equal(decideStuckReserve(unsent(DECEMBER), RESERVED).action, "verify");
+  assert.equal(decideStuckReserve(unsent(DECEMBER), RESERVED, "PAID").code, "PROVIDER_PAID");
+  assert.equal(decideStuckReserve(unsent(undefined), RESERVED).action, "verify", "date absente");
+  // Le destinataire n'a jamais accepté : l'envoi n'a pas pu partir.
+  assert.equal(decideStuckReserve(unsent(DECEMBER), { ...RESERVED, claimed: false }).action, "release");
+  assert.equal(decideStuckReserve(unsent(DECEMBER), { ...RESERVED, claimed: true }).action, "verify");
+  // Une trace d'envoi l'emporte toujours sur ces preuves.
+  for (const trace of [{ providerReference: "po_1" }, { metadata: { execution: { submittedAt: NOVEMBER } } }]) {
+    assert.equal(decideStuckReserve(unsent(NOVEMBER, trace), { ...RESERVED, claimed: false }).code, "PROVIDER_UNCONFIRMED", JSON.stringify(trace));
+  }
+});
+
+test("le vrai exécuteur, avec le vrai adaptateur Monerails, écrit bien la marque que nous lisons", async (t) => {
+  const axios = require("axios");
+  const saved = { request: axios.request, key: process.env.MONERAILS_API_KEY };
+  t.after(() => {
+    axios.request = saved.request;
+    if (saved.key === undefined) delete process.env.MONERAILS_API_KEY;
+    else process.env.MONERAILS_API_KEY = saved.key;
+  });
+  process.env.MONERAILS_API_KEY = "mr_test_essaiessaiessai";
+  axios.request = async () => ({ status: 201, headers: {}, data: { id: "po_1", object: "payout", status: "pending", livemode: false, amount: 5000, currency: "XOF", client_reference: "PNV-EXT-1" } });
+
+  const { executeMobileMoneyPayout } = require("../src/services/transactions/providers/mobilemoneyExecutor");
+  const transaction = {
+    _id: "64f1a2b3c4d5e6f7a8b9c0d1", mode: "live", flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT", provider: "wave", reference: "PNV-EXT-1",
+    amountTarget: 5000, currencyTarget: "XOF", country: "CI",
+    metadata: { externalRecipient: { phoneNumber: "+2250700000001", operator: "wave", recipientName: "Awa Test" } },
+  };
+  const result = await executeMobileMoneyPayout({ req: {}, transaction });
+  assert.deepEqual([result.ok, result.mock, result.uncertain, result.providerReference], [true, false, false, "po_1"]);
 });
 
 test("lecture chez le prestataire : seul un échec net, ou l'absence d'ordre, vaut « pas payé »", () => {
@@ -181,6 +228,10 @@ test("lecture chez le prestataire : seul un échec net, ou l'absence d'ordre, va
   const justSent = Date.parse("2026-12-15T16:20:00Z");
   assert.equal(verdictOf(sent(), { outcome: "ok", found: false }, justSent), "PENDING");
   assert.equal(verdictOf(sent({ metadata: { execution: { providerResponse: {} } } }), { outcome: "ok", found: false }, now), "PENDING", "date illisible");
+  // Référence recopiée : ce n'est pas un numéro d'ordre du prestataire.
+  assert.equal(verdictOf(unsent("2026-12-15T16:15:00Z"), { outcome: "ok", found: false }, now), "NOT_SENT");
+  assert.equal(verdictOf(unsent("2026-12-25T11:55:00Z"), { outcome: "ok", found: false }, now), "PENDING");
+
 });
 
 test("la question porte sur NOTRE référence ; panne ou silence ⇒ jamais un feu vert", async () => {
