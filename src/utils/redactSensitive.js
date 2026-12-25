@@ -70,6 +70,36 @@ function isSensitiveKey(key) {
 }
 
 /**
+ * UN NOM D'ERREUR N'EST PAS UN SECRET (2026-12-25).
+ *
+ * `code` est masqué parce qu'il peut porter un code à usage unique. Il porte
+ * aussi, dans une trentaine de journaux, le NOM d'une erreur (`test_phone_required`,
+ * `LIMIT_ROLLING_24H`) : masqué, le refus d'un dépôt par le prestataire était
+ * illisible. Sous cette seule clé, un nom d'erreur passe : des mots reliés par
+ * des soulignés, commençant par une lettre, sans suite de quatre chiffres. Un
+ * code à usage unique (chiffres) ou d'invitation (sans souligné) reste masqué.
+ */
+const ERROR_NAME = /^(?!.*\d{4})[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$/;
+const NETWORK_ERRORS = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "EPIPE",
+]);
+
+function isErrorName(key, value) {
+  return (
+    normalizeKey(key) === "code" &&
+    typeof value === "string" &&
+    value.length <= 64 &&
+    (NETWORK_ERRORS.has(value) || ERROR_NAME.test(value))
+  );
+}
+
+/**
  * Rend une copie masquée. L'original n'est jamais muté : le corps de la requête
  * poursuit sa route vers le microservice, où la valeur réelle est nécessaire.
  *
@@ -94,7 +124,7 @@ function redactSensitive(value, depth = 0) {
   const out = {};
 
   for (const [key, val] of Object.entries(value)) {
-    if (isSensitiveKey(key)) {
+    if (isSensitiveKey(key) && !isErrorName(key, val)) {
       out[key] = val === null || val === undefined || val === "" ? val : REDACTED;
       continue;
     }

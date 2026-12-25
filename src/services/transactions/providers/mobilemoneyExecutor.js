@@ -33,6 +33,35 @@ function executionFlags(result) {
   };
 }
 
+/**
+ * RAISON TECHNIQUE D'UN REFUS (2026-12-25), pour le back-office seulement.
+ *
+ * L'app ne reçoit qu'un code neutre (`OPERATOR_REFUSED`) ; sans ces quatre
+ * champs, personne ne savait POURQUOI un dépôt était refusé. Ils sont relus un
+ * par un et leur forme est vérifiée : un nom d'erreur, un nom de champ, un
+ * statut HTTP, un numéro de demande. Jamais une phrase du prestataire, qui
+ * pourrait citer un numéro ou un nom (règle B.4). `metadata.execution` n'est
+ * jamais rendu au client (`transactionSerializer.js#INTERNAL_META`).
+ */
+const TECHNICAL_NAME = /^(?!.*\d{4})[A-Za-z][A-Za-z0-9_.[\]-]{1,63}$/;
+const REQUEST_ID = /^[A-Za-z]{2,10}_[A-Za-z0-9]{6,64}$/;
+
+function matching(value, pattern) {
+  return typeof value === "string" && pattern.test(value) ? value : undefined;
+}
+
+function refusalFacts(result) {
+  if (result?.ok !== false) return {};
+  const raw = result.raw || {};
+  const http = Number(raw.httpStatus);
+  return {
+    providerCode: matching(raw.providerCode, TECHNICAL_NAME),
+    providerParam: matching(raw.param, TECHNICAL_NAME),
+    providerHttpStatus: Number.isInteger(http) && http >= 400 && http <= 599 ? http : undefined,
+    providerRequestId: matching(raw.requestId, REQUEST_ID),
+  };
+}
+
 /*
  * Pays du téléphone : celui que le serveur a verrouillé à l'initiation
  * (`corridorLock`). Les champs `countryDest` et `countrySource` lus auparavant
@@ -218,6 +247,7 @@ async function executeMobileMoneyPayout({ req, transaction }) {
       transaction.providerReference ||
       null,
     ...executionFlags(result),
+    ...refusalFacts(result),
     raw: result?.raw || result || null,
   };
 }
@@ -279,6 +309,7 @@ async function startMobileMoneyCollection({ req, transaction }) {
       transaction.providerReference ||
       null,
     ...executionFlags(result),
+    ...refusalFacts(result),
     /**
      * Ce que le payeur doit faire pour valider le dépôt (Monerails : valider
      * sur son téléphone, saisir un code, page de l'opérateur). Déjà mis en
