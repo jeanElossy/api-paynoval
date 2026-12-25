@@ -13,6 +13,7 @@ const { AUTO_CANCELLABLE_STATUSES } = require("../src/services/transactions/shar
 const { decideStuckReserve } = require("../src/services/transactions/stuckReserveRepair");
 const { statusLabel } = require("../src/services/metrics");
 const AMLLog = require("../src/models/AMLLog");
+const { readProviderVerdict, submissionOf, verdictOf } = require("../src/services/transactions/providerVerdict");
 
 const NOW = new Date("2026-12-25T12:00:00Z");
 const hoursAgo = (h) => new Date(NOW.getTime() - h * 3600 * 1000);
@@ -119,4 +120,95 @@ test("une maintenance prévue ne compte pas comme une panne", () => {
   assert.equal(statusLabel(res(503, "SERVICE_STATUS_UNAVAILABLE")), "503");
   assert.equal(statusLabel(res(503)), "503");
   assert.equal(statusLabel({ statusCode: 200 }), "200");
+});
+
+/* ------------------------ Envoi parti chez le prestataire ------------------------ */
+
+const sent = (fields, response) =>
+  closed({
+    mode: "live",
+    flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
+    reference: "PNV-EXT-1",
+    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, provider: "monerails", ...response } } },
+    ...fields,
+  });
+const order = (canonicalStatus, clientReference = "PNV-EXT-1") => ({ canonicalStatus, clientReference });
+const found = (...orders) => ({ outcome: "ok", found: true, ...(orders.length > 1 ? { multiple: true, objects: orders } : { object: orders[0] }) });
+
+test("un envoi parti ne se rend jamais sans la réponse du prestataire", () => {
+  assert.equal(decideStuckReserve(sent(), RESERVED).action, "verify");
+  // Personne à qui poser la question : ancien prestataire, simulation, carte.
+  const cannotAsk = [sent({}, { provider: "orange" }), sent({ mode: "sandbox" }), sent({ flow: "PAYNOVAL_TO_CARD_PAYOUT" }), sent({ reference: null })];
+  for (const tx of cannotAsk) assert.equal(decideStuckReserve(tx, RESERVED).code, "PROVIDER_UNCONFIRMED");
+
+  for (const verdict of ["NOT_SENT", "REFUSED"]) assert.equal(decideStuckReserve(sent(), RESERVED, verdict).action, "release", verdict);
+  for (const verdict of ["PAID", "PENDING", "UNREACHABLE", "UNCLEAR", "AUTRE"]) {
+    const decision = decideStuckReserve(sent(), RESERVED, verdict);
+    assert.deepEqual([decision.action, decision.code], ["review", `PROVIDER_${verdict}`]);
+  }
+  // Le verdict ne remplace aucun autre contrôle.
+  assert.equal(decideStuckReserve(sent(), [...RESERVED, ...legs("RESERVE_CAPTURE")], "NOT_SENT").code, "LEDGER_SEQUEL");
+});
+
+test("un envoi simulé par nos anciens adaptateurs n'est jamais parti ⇒ à rendre", () => {
+  const orange = { provider: "orange", message: "Orange mock payout accepted" };
+  assert.equal(decideStuckReserve(sent({ providerReference: "ORANGE_PAYOUT_1_ab" }, orange), RESERVED).action, "release");
+  for (const message of ["Orange payout accepted", "orange mock payout accepted", "xOrange mock payout accepted", null]) {
+    assert.equal(decideStuckReserve(sent({}, { provider: "orange", message }), RESERVED).action, "review", String(message));
+  }
+});
+
+test("lecture chez le prestataire : seul un échec net, ou l'absence d'ordre, vaut « pas payé »", () => {
+  const now = Date.parse("2026-12-25T12:00:00Z");
+  const cases = [
+    ["REFUSED", sent(), found(order("failed"))],
+    ["REFUSED", sent(), found(order("failed"), order("failed"))],
+    ["PAID", sent(), found(order("completed"))],
+    ["PAID", sent(), found(order("failed"), order("completed"))],
+    ["PENDING", sent(), found(order("processing"))],
+    ["PENDING", sent(), found(order("failed"), order("pending"))],
+    ["UNCLEAR", sent(), found(order("failed", "PNV-AUTRE"))],
+    ["UNCLEAR", sent(), { outcome: "ok", found: true, multiple: true, objects: [] }],
+    ["NOT_SENT", sent(), { outcome: "ok", found: false }],
+    ["UNCLEAR", sent({ providerReference: "po_1" }), { outcome: "ok", found: false }],
+    ["UNREACHABLE", sent(), { outcome: "refused", code: "not_found" }],
+    ["UNREACHABLE", sent(), { outcome: "uncertain" }],
+    ["UNREACHABLE", sent(), null],
+  ];
+  for (const [expected, tx, read] of cases) assert.equal(verdictOf(tx, read, now), expected, JSON.stringify(read));
+
+  // Un ordre tout juste parti peut ne pas être visible encore.
+  const justSent = Date.parse("2026-12-15T16:20:00Z");
+  assert.equal(verdictOf(sent(), { outcome: "ok", found: false }, justSent), "PENDING");
+  assert.equal(verdictOf(sent({ metadata: { execution: { providerResponse: {} } } }), { outcome: "ok", found: false }, now), "PENDING", "date illisible");
+});
+
+test("la question porte sur NOTRE référence ; panne ou silence ⇒ jamais un feu vert", async () => {
+  const asked = [];
+  const answer = (read) => async (args) => (asked.push(args), read);
+  assert.equal(await readProviderVerdict(sent({ providerReference: "po_1" }), { retrieve: answer(found(order("failed"))) }), "REFUSED");
+  assert.deepEqual(asked, [{ kind: "payout", reference: "PNV-EXT-1" }]);
+
+  assert.equal(await readProviderVerdict(sent(), { retrieve: async () => { throw new Error("clé absente"); } }), "UNREACHABLE");
+  assert.equal(await readProviderVerdict(sent(), { retrieve: () => new Promise(() => {}), timeoutMs: 5 }), "UNREACHABLE");
+});
+
+test("une réponse ne vaut que pour l'envoi sur lequel elle porte", () => {
+  assert.notEqual(submissionOf(sent()), submissionOf(sent({ providerReference: "po_2" })));
+  assert.notEqual(submissionOf(sent()), submissionOf(null));
+});
+
+test("avec le vrai adaptateur Monerails : ses champs sont ceux que le verdict lit", async () => {
+  const { createMonerailsAdapter } = require("../src/providers/mobilemoney/monerailsAdapter");
+  const ask = (orders, outcome = "ok") => {
+    const client = { listPayoutsByReference: async () => ({ outcome, data: { data: orders } }) };
+    const { retrieve } = createMonerailsAdapter({ getClient: () => ({ client, cfg: {} }) });
+    return readProviderVerdict(sent(), { retrieve });
+  };
+  const payout = (status) => ({ id: "po_1", object: "payout", status, amount: 50000, currency: "XOF", client_reference: "PNV-EXT-1" });
+  assert.equal(await ask([payout("failed")]), "REFUSED");
+  assert.equal(await ask([payout("succeeded")]), "PAID");
+  assert.equal(await ask([payout("processing")]), "PENDING");
+  assert.equal(await ask([]), "NOT_SENT");
+  assert.equal(await ask([], "refused"), "UNREACHABLE");
 });

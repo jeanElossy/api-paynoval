@@ -21,13 +21,27 @@ const createError = require("http-errors");
 const runtime = require("./shared/runtime");
 const { releaseHeldReserve } = require("./shared/heldReserve");
 const { notifyTransactionEvent } = require("./transactionNotificationService");
-const { resolveGrossSource } = require("./shared/outboundFailureFunds");
+const { resolveGrossSource, resolveSourceCurrency } = require("./shared/outboundFailureFunds");
 const { stuckReservationQuery } = require("../reconciliation/transactionReconciliationService");
+const { canAskProvider, readProviderVerdict, submissionOf, wasSimulated } = require("./providerVerdict");
 
 const CLOSED = Object.freeze(["failed", "cancelled"]);
 
-/** Ce qu'on peut faire de cette transaction. PURE. `entries` : ses écritures au grand livre. `code` : pour l'écran. */
-function decideStuckReserve(tx = {}, entries = []) {
+/** Verdicts du prestataire qui prouvent que l'argent n'est pas sorti. */
+const NOT_PAID = Object.freeze({ NOT_SENT: "ordre inconnu du prestataire : rien n'est parti", REFUSED: "refusé par le prestataire" });
+const DOUBTS = Object.freeze({
+  PAID: "PAYÉ par le prestataire : ne rien rendre",
+  PENDING: "toujours en cours chez le prestataire",
+  UNREACHABLE: "le prestataire n'a pas répondu",
+  UNCLEAR: "réponses contradictoires du prestataire",
+});
+
+/**
+ * Ce qu'on peut faire de cette transaction. PURE. `entries` : ses écritures au
+ * grand livre. `verdict` : la réponse du prestataire (`providerVerdict.js`), si on
+ * la lui a demandée. `code` : pour l'écran.
+ */
+function decideStuckReserve(tx = {}, entries = [], verdict = null) {
   const entryTypes = entries.map((entry) => entry.entryType);
   const review = (code, reason) => ({ action: "review", code, reason });
 
@@ -44,24 +58,30 @@ function decideStuckReserve(tx = {}, entries = []) {
 
   const execution = tx.metadata?.execution || {};
   const reachedProvider = Boolean(execution.submittedAt || execution.inFlight || tx.providerReference);
-  if (reachedProvider && execution.providerResponse?.ok !== false) {
-    return review("PROVIDER_UNCONFIRMED", "partie chez le prestataire sans refus écrit : vérifier chez lui d'abord");
-  }
-
-  return { action: "release", code: "READY", reason: "échec certain, argent jamais rendu" };
+  const release = (reason) => ({ action: "release", code: "READY", reason });
+  if (!reachedProvider || execution.providerResponse?.ok === false) return release("échec certain, argent jamais rendu");
+  if (wasSimulated(tx)) return release("envoi simulé par PayNoval, aucun prestataire branché");
+  if (NOT_PAID[verdict]) return release(NOT_PAID[verdict]);
+  if (verdict) return review(`PROVIDER_${verdict}`, DOUBTS[verdict]);
+  if (canAskProvider(tx)) return { action: "verify", code: "PROVIDER_TO_VERIFY", reason: "partie chez le prestataire : il sera interrogé avant de rendre l'argent" };
+  return review("PROVIDER_UNCONFIRMED", "partie chez le prestataire sans refus écrit : vérifier chez lui d'abord");
 }
 
 const entriesOf = (transactionId, session = null) =>
   runtime.LedgerEntry.find({ transactionId }).select("entryType direction amount").session(session).lean();
 
-/** Lecture seule. */
-async function planStuckReserves({ limit = 500 } = {}) {
+/** Lecture seule. `ask` : interroge aussi le prestataire pour les envois partis chez lui. */
+async function planStuckReserves({ limit = 500, ask = null } = {}) {
   // ⚠️ Le document ENTIER : une projection qui oublie `metadata` fait disparaître
   // la trace du prestataire, et une opération douteuse passe pour « à rendre ».
   const stuck = await runtime.Transaction.find(stuckReservationQuery()).limit(limit).lean();
 
   const plan = [];
-  for (const tx of stuck) plan.push({ tx, ...decideStuckReserve(tx, await entriesOf(tx._id)) });
+  for (const tx of stuck) {
+    const entries = await entriesOf(tx._id);
+    const decision = decideStuckReserve(tx, entries);
+    plan.push({ tx, ...(ask && decision.action === "verify" ? decideStuckReserve(tx, entries, await ask(tx)) : decision) });
+  }
   return plan;
 }
 
@@ -83,8 +103,14 @@ async function withLiveRepair(anomalies = []) {
     const tx = byId.get(String(row.transactionId));
     if (row.type !== "STUCK_RESERVATION" || !tx) return row;
     const { action, code } = decideStuckReserve(tx, entries.filter((entry) => String(entry.transactionId) === String(tx._id)));
-    return { ...row, status: tx.status, repair: { action, code } };
+    return { ...row, status: tx.status, currency: resolveSourceCurrency(tx) || row.currency, repair: { action, code } };
   });
+}
+
+/** La question part AVANT la transaction Mongo : jamais d'appel réseau pendant qu'elle est ouverte. */
+async function askIfNeeded(tx, ask = readProviderVerdict) {
+  if (!tx || decideStuckReserve(tx, await entriesOf(tx._id)).action !== "verify") return null;
+  return { submission: submissionOf(tx), verdict: await ask(tx) };
 }
 
 /**
@@ -92,27 +118,30 @@ async function withLiveRepair(anomalies = []) {
  * Le client est prévenu dans le même mouvement : il avait reçu l'annulation, pas
  * son argent.
  */
-async function releaseStuckReserve(transactionId, { now = new Date(), actor = "script", notify = notifyTransactionEvent } = {}) {
+async function releaseStuckReserve(transactionId, { now = new Date(), actor = "script", notify = notifyTransactionEvent, ask = readProviderVerdict } = {}) {
   if (!runtime.canUseSharedSession()) {
     throw createError(503, "Aucune transaction Mongo possible sur cette base : rien n'est écrit.");
   }
+
+  const evidence = await askIfNeeded(await runtime.Transaction.findById(transactionId).lean(), ask);
 
   const session = await runtime.startTxSession();
   try {
     return await runtime.runInTransaction(session, async (active) => {
       const tx = await runtime.Transaction.findById(transactionId).session(active);
-      const decision = decideStuckReserve(tx || {}, tx ? await entriesOf(tx._id, active) : []);
+      const verdict = evidence?.submission === submissionOf(tx) ? evidence.verdict : null;
+      const decision = decideStuckReserve(tx || {}, tx ? await entriesOf(tx._id, active) : [], verdict);
       if (decision.action !== "release") return { released: false, code: decision.code, reason: decision.reason };
 
       const outcome = await releaseHeldReserve({ tx, session: active, now });
       tx.metadata = {
         ...(tx.metadata || {}),
-        reserveRepair: { at: now.toISOString(), actor, amount: outcome.amount, currency: outcome.currency },
+        reserveRepair: { at: now.toISOString(), actor, amount: outcome.amount, currency: outcome.currency, proof: decision.reason },
       };
       await tx.save({ session: active });
       await notify(tx, "refunded", active, outcome.currency, { senderOnly: true });
 
-      return { ...outcome, transactionId: String(tx._id), reference: tx.reference || null, sender: tx.sender, mode: tx.mode, provider: tx.provider || "paynoval" };
+      return { ...outcome, transactionId: String(tx._id), reference: tx.reference || null, sender: tx.sender, mode: tx.mode, provider: tx.provider || "paynoval", proof: decision.reason };
     });
   } finally {
     runtime.safeEndSession?.(session);
@@ -128,7 +157,7 @@ function auditRelease(outcome, { actor, source, log = require("../aml").logTrans
     provider: outcome.provider,
     amount: outcome.amount,
     currency: outcome.currency,
-    details: { transactionId: outcome.transactionId, reference: outcome.reference, actor, source },
+    details: { transactionId: outcome.transactionId, reference: outcome.reference, actor, source, proof: outcome.proof },
     transactionId: outcome.transactionId,
   });
 }
