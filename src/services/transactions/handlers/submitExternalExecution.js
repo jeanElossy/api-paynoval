@@ -89,6 +89,12 @@ const EXECUTION_RESULT_FIELDS = Object.freeze([
   // ordres Monerails (lot suivant). Aucune donnée personnelle.
   "uncertain",
   "liquidityHold",
+  // Raison d'un refus (2026-12-25) : noms techniques à la forme vérifiée par
+  // l'exécuteur (`refusalFacts`), lus par la fiche du back-office.
+  "providerCode",
+  "providerParam",
+  "providerHttpStatus",
+  "providerRequestId",
 ]);
 
 /** Bornes identiques à celles du registre de webhooks (`lastError`, 300). */
@@ -478,6 +484,7 @@ function applyOutcome({ tx, resolved, result, refusParLePrestataire }) {
 
 module.exports = {
   submitExternalExecution,
+  sanitizeExecutionResult,
   submissionClaimFilter,
   SUBMITTABLE_STATUSES,
   SUBMISSION_LEASE_MS,

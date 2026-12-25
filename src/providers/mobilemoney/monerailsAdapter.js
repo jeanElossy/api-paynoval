@@ -178,7 +178,8 @@ function createMonerailsAdapter(overrides = {}) {
       reference,
       outcome: result.outcome,
       httpStatus: result.status,
-      code: result.error?.code || null,
+      providerCode: result.error?.code || null,
+      param: result.error?.param || null,
       requestId: result.error?.requestId || null,
     });
   }
