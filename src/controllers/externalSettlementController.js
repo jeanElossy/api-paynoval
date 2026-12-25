@@ -1030,25 +1030,30 @@ async function settleExternalTransaction(payload = {}) {
 }
 
 /**
- * Adaptateur HTTP — et rien d'autre.
+ * RÈGLEMENT DIRECT — RETIRÉ LE 2026-12-24 (test d'intrusion)
  *
- * Il ne contient AUCUNE règle de règlement, délibérément : toute logique
- * ajoutée ici échapperait au rejeu depuis le registre, et le rejeu produirait
- * alors un résultat différent du direct. C'est précisément le genre de
- * divergence qui ne se voit qu'en incident.
+ * `POST /api/v1/transactions/webhooks/:provider` réglait une transaction sur la
+ * foi d'un `{ transactionId, status: "SUCCESS" }`, sans signature ni relecture
+ * chez l'opérateur : un jeton interne suffisait à créer un dépôt. Personne ne
+ * l'appelle. Un règlement passe par `/webhooks/providers/:rail/:provider`
+ * (signature, puis relecture) ou par nos propres reprises, comme chez Stripe.
  */
-async function settleExternalTransactionWebhook(req, res, next) {
-  try {
-    const result = await settleExternalTransaction(req.body || {});
+function refuseDirectSettlement(req, res) {
+  logger.error("[settlement] règlement direct REFUSÉ : route retirée, aucun argent déplacé", {
+    marqueur: "DIRECT_SETTLEMENT_RETIRED",
+    provider: String(req.params?.provider || "").slice(0, 40),
+    transactionId: String(req.body?.transactionId || "").slice(0, 40),
+    consequence: "un service interne appelle encore l'ancien règlement direct, ou son jeton a fuité",
+  });
 
-    // Réponse écrite APRÈS la transaction, une seule fois.
-    return res.status(result.statusCode).json(result.body);
-  } catch (err) {
-    return next(err);
-  }
+  return res.status(410).json({
+    success: false,
+    code: "DIRECT_SETTLEMENT_RETIRED",
+    error: "Route retirée : un règlement passe par /webhooks/providers/:rail/:provider (signature).",
+  });
 }
 
 module.exports = {
   settleExternalTransaction,
-  settleExternalTransactionWebhook,
+  refuseDirectSettlement,
 };

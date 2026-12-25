@@ -36,6 +36,7 @@ const {
 } = require("./deviceBinding");
 const config = require("../config");
 const { getVerificationKey, readKid } = require("../utils/jwtKeyring");
+const { isSessionToken } = require("../utils/tokenIssue");
 
 const isProd = process.env.NODE_ENV === "production";
 const hasJWKS = !!process.env.JWKS_URI;
@@ -624,6 +625,11 @@ exports.protect = asyncHandler(async (req, _res, next) => {
     usedFallback = !!r.usedFallback;
   } catch (_err) {
     return next(createError(401, "Non autorisé : token invalide ou expiré"));
+  }
+
+  // Un défi 2FA (mot de passe vérifié, code pas encore saisi) n'est pas une session.
+  if (!isSessionToken(decoded)) {
+    return next(createError(401, "Non autorisé : ce jeton n'est pas une session"));
   }
 
   const userId = decoded?.sub || decoded?.id || decoded?.userId || decoded?._id || null;

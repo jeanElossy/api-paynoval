@@ -26,6 +26,7 @@
  */
 
 const createError = require("http-errors");
+const { readAmount } = require("../../../utils/montant");
 const { toE164 } = require("../../../utils/phone");
 const { normalizeCurrency } = require("../../../utils/currency");
 const { getCountryKey } = require("../handlers/corridorValidation");
@@ -94,7 +95,7 @@ const TARGET_COUNTRY = ["toCountry", "destinationCountry", "targetCountry", "cou
 const SOURCE_COUNTRY = ["fromCountry", "sourceCountry"];
 
 const amountKey = (v) => {
-  const n = typeof v === "number" ? v : Number.parseFloat(text(v).replace(/\s/g, "").replace(",", "."));
+  const n = readAmount(v);
   // Illisible ⇒ le validateur du montant refusera ; ici on ne retient pas une valeur au hasard.
   return Number.isFinite(n) ? n : null;
 };

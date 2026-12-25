@@ -245,25 +245,34 @@ test("la seule PRÉSENCE de l'en-tête ne suffit pas", async (t) => {
   assert.equal(reached.length, 0);
 });
 
-test("un appelant interne légitime passe toujours", async (t) => {
-  const { server, reached, port } = await startHarness();
+test("⚠️ même un appelant interne ne règle plus rien ici : route retirée (410)", async (t) => {
+  /**
+   * Un jeton interne suffisait à créer un dépôt sur la foi d'un
+   * `{ transactionId, status: "SUCCESS" }`, sans signature ni relecture chez
+   * l'opérateur (test d'intrusion, 2026-12-24). La garde reste, le règlement non.
+   */
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "controllers", "externalSettlementController.js"), "utf8");
+  const start = source.indexOf("function refuseDirectSettlement(");
+  const body = source.slice(start, source.indexOf("\n}\n", start) + 3);
+  assert.ok(start > 0, "le refus a disparu");
+  assert.doesNotMatch(body, /settleExternalTransaction\(/);
+
+  const logged = [];
+  const refuse = new Function("logger", `${body}; return refuseDirectSettlement;`)({ error: (...args) => logged.push(args) });
+  const app = express();
+  app.use(express.json());
+  app.post("/webhooks/:provider", requireInternalWebhookCaller, refuse);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
 
-  // Le correctif ne doit pas casser le chemin interne : c'est la raison pour
-  // laquelle la route est verrouillée plutôt que supprimée.
   for (const token of [GATEWAY_TOKEN, PRINCIPAL_TOKEN]) {
-    const res = await post(
-      port,
-      "/api/v1/transactions/webhooks/wave",
-      FORGED_SETTLEMENT,
-      { "x-internal-token": token }
-    );
-
-    assert.equal(res.status, 200);
-    assert.equal(res.body.settled, true);
+    const res = await post(server.address().port, "/webhooks/wave", FORGED_SETTLEMENT, { "x-internal-token": token });
+    assert.equal(res.status, 410);
+    assert.equal(res.body.code, "DIRECT_SETTLEMENT_RETIRED");
   }
-
-  assert.equal(reached.length, 2);
+  // Un appel ici est anormal : il doit se voir dans les journaux.
+  assert.equal(logged.length, 2);
 });
 
 test("la garde est réellement câblée sur la route, pas seulement disponible", () => {
@@ -292,7 +301,7 @@ test("la garde est réellement câblée sur la route, pas seulement disponible",
     .join("\n");
 
   const registration = active.slice(active.indexOf('"/webhooks/:provider"'));
-  const handlerAt = registration.indexOf("settleExternalTransactionWebhook");
+  const handlerAt = registration.indexOf("refuseDirectSettlement");
   const guardAt = registration.indexOf("requireInternalWebhookCaller");
 
   assert.notEqual(
@@ -301,10 +310,9 @@ test("la garde est réellement câblée sur la route, pas seulement disponible",
     "la route /webhooks/:provider n'a plus de garde d'authentification"
   );
 
-  assert.ok(
-    guardAt < handlerAt,
-    "la garde doit précéder le contrôleur de règlement"
-  );
+  assert.notEqual(handlerAt, -1, "la route retirée doit répondre par un refus");
+  assert.ok(guardAt < handlerAt, "la garde doit précéder le refus");
+  assert.doesNotMatch(active, /settleExternalTransactionWebhook/);
 });
 
 test("le message d'erreur oriente vers la route signée sans rien divulguer", async (t) => {

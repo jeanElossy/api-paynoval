@@ -40,4 +40,15 @@ function issuedBefore(payload, cut) {
   return !Number.isFinite(limit) || issued === null || issued < limit;
 }
 
-module.exports = { issueClaims, issuedAtMs, issuedBefore };
+/**
+ * Ce jeton est-il une SESSION ? Un jeton signé par notre clé mais émis pour autre
+ * chose (`typ` : défi 2FA ; `purpose` : ré-authentification) n'ouvre rien. Sans
+ * ce contrôle, le défi remis après le mot de passe valait une session complète,
+ * donc la double authentification se contournait (test d'intrusion, 2026-12-24).
+ */
+function isSessionToken(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  return (payload.typ === undefined || payload.typ === "access") && payload.purpose === undefined;
+}
+
+module.exports = { issueClaims, issuedAtMs, issuedBefore, isSessionToken };

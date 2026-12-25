@@ -212,11 +212,10 @@ n'y en a qu'une, et elle doit le rester.
 ### Le moteur de règlement est séparé du transport HTTP
 
 `settleExternalTransaction(payload)` rend `{ statusCode, body }` ;
-`settleExternalTransactionWebhook(req, res, next)` n'en est qu'un adaptateur.
-Trois appelants (route signée, route interne héritée, rejeu) exécutent **le même
-code** : une seconde implémentation du règlement serait une seconde façon de
-créditer un bénéficiaire. Ne remettez aucune règle métier dans l'adaptateur —
-elle échapperait au rejeu.
+deux appelants (route signée, rejeu) exécutent **le même code** : une seconde
+implémentation du règlement serait une seconde façon de créditer un bénéficiaire.
+L'ancienne route interne `/transactions/webhooks/:provider` est retirée (410).
+Ne remettez aucune règle métier dans le transport — elle échapperait au rejeu.
 
 ## Authentification — trois mécanismes coexistants
 

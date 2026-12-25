@@ -407,7 +407,7 @@ test("le moteur rend un résultat au lieu d'écrire la réponse", () => {
   );
 
   const debut = MOTEUR.indexOf("async function settleExternalTransaction(");
-  const fin = MOTEUR.indexOf("async function settleExternalTransactionWebhook(");
+  const fin = MOTEUR.indexOf("function refuseDirectSettlement(");
 
   assert.ok(debut > 0 && fin > debut, "ancres introuvables");
 

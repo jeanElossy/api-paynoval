@@ -167,6 +167,11 @@ function createTxMetrics({ client, register }) {
      * On délègue par PROTOTYPE plutôt que de copier les propriétés : l'adapter
      * garde `parseWebhook`, `mapStatus` et tout ce qu'on y ajoutera, sans qu'il
      * faille penser à les recopier ici.
+     *
+     * `defineProperty` et non `wrapped[operation] = …` : l'adaptateur Monerails
+     * est GELÉ, et l'affectation lève alors une TypeError. Tout paiement mobile
+     * money réel échouait, sur le vrai serveur seulement : sans métriques
+     * installées, les tests ne passaient pas ici (constaté au banc, 2026-12-24).
      */
     const wrapped = Object.create(adapter);
 
@@ -174,7 +179,7 @@ function createTxMetrics({ client, register }) {
       const original = adapter[operation];
       if (typeof original !== "function") continue;
 
-      wrapped[operation] = async function instrumented(...args) {
+      const instrumented = async function instrumented(...args) {
         const started = now();
         let outcome = "success";
 
@@ -207,6 +212,7 @@ function createTxMetrics({ client, register }) {
           }
         }
       };
+      Object.defineProperty(wrapped, operation, { value: instrumented, enumerable: true });
     }
 
     return wrapped;

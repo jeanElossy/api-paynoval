@@ -742,6 +742,7 @@ const requireTrustedDepositPhone = require("../middleware/requireTrustedDepositP
  */
 
 const express = require("express");
+const { readAmount } = require("../utils/montant");
 const nodeCrypto = require("crypto");
 const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const { cardCountry } = require("../middleware/cardCountry");
@@ -759,7 +760,7 @@ const {
   reassignController,
   archiveController,
   relaunchController,
-  settleExternalTransactionWebhook,
+  refuseDirectSettlement,
 } = require("../controllers/transactionsController");
 
 const { protect } = require("../middleware/authMiddleware");
@@ -852,15 +853,6 @@ function pickFirst(...vals) {
     if (v !== undefined && v !== null && String(v).trim() !== "") return v;
   }
   return "";
-}
-
-function safeToFloat(v) {
-  const n =
-    typeof v === "number"
-      ? v
-      : parseFloat(String(v ?? "").replace(/\s/g, "").replace(",", "."));
-
-  return Number.isFinite(n) ? n : NaN;
 }
 
 function upISO(v) {
@@ -1048,7 +1040,7 @@ function normalizeInitiateBody(req, _res, next) {
 
     const rawAmount = pickFirst(b.amount, b.amountSource, b.fundsAmount, b.value);
     if (rawAmount !== "") {
-      b.amount = safeToFloat(rawAmount);
+      b.amount = readAmount(rawAmount);
     }
 
     const rawCountry = pickFirst(
@@ -1147,11 +1139,16 @@ function normalizeConfirmBody(req, _res, next) {
   try {
     const b = req.body || {};
 
+    // Un objet ou une liste n'est pas une réponse : « requis » (400), pas une panne.
+    const text = (v) => (["string", "number"].includes(typeof v) ? String(v) : "");
+
     b.securityAnswer = pickFirst(
-      b.securityAnswer,
-      b.securityCode,
-      b.validationCode
+      text(b.securityAnswer),
+      text(b.securityCode),
+      text(b.validationCode)
     );
+    delete b.securityCode;
+    delete b.validationCode;
 
     req.body = b;
   } catch {
@@ -1206,7 +1203,8 @@ const metadataProviderValidator = body("metadata.provider")
 
 const amountValidator = body("amount")
   .custom((v, { req }) => {
-    const n = safeToFloat(v ?? req.body?.amount);
+    const raw = v ?? req.body?.amount;
+    const n = readAmount(raw);
 
     if (!Number.isFinite(n) || n <= 0) {
       throw new Error("Le montant doit être supérieur à 0");
@@ -1215,7 +1213,7 @@ const amountValidator = body("amount")
     return true;
   })
   .customSanitizer((v, { req }) => {
-    req.body.amount = safeToFloat(v);
+    req.body.amount = readAmount(v);
     return req.body.amount;
   });
 
@@ -1413,39 +1411,15 @@ router.post(
 /* -------------------------------------------------------------------------- */
 
 /**
- * Route webhook provider — CHEMIN HÉRITÉ.
- *
- * ⚠️ CORRECTIF DE SÉCURITÉ (audit transactionnel).
- *
- * Le commentaire qui tenait lieu de garde ici disait que « la sécurité webhook
- * doit être faite via signature/provider/internal middleware ». Aucun de ces
- * middlewares n'était monté. La route était donc ouverte, et `/api/v1/transactions`
- * est monté sans `protect` dans `server.js` : n'importe qui sur Internet
- * atteignait `externalSettlementController`, c'est-à-dire le moteur de règlement
- * complet.
- *
- * Le seul contrôle du contrôleur est `verified: payload.verified !== false` —
- * autrement dit la charge utile de l'appelant se déclare elle-même vérifiée. Un
- * `{ transactionId, status: "success" }` suffisait à faire créditer un
- * bénéficiaire ou à marquer un payout SUCCESS alors qu'aucun prestataire n'avait
- * payé.
- *
- * La route de production des prestataires est `/webhooks/providers/:rail/:provider`
- * (voir `routes/providerWebhookRoutes.js`), qui vérifie le HMAC sur `rawBody`,
- * refuse en l'absence de secret et applique un rate limit dédié. Rien dans le
- * dépôt n'appelle le chemin ci-dessous — vérifié par recherche sur les cinq
- * applications.
- *
- * On ne le supprime pas (règle : corriger, pas retirer une fonctionnalité), mais
- * il échoue désormais en FERMETURE : seul un appelant interne porteur d'un token
- * valide — comparé en timing-safe par la même implémentation que le reste du
- * service — peut l'emprunter. Un prestataire externe doit passer par la route
- * signée.
+ * RETIRÉE LE 2026-12-24 : elle réglait une transaction sans signature de
+ * l'opérateur. Elle répond encore (jeton interne exigé, puis 410) pour qu'un
+ * ancien appelant laisse une trace. Le chemin des opérateurs est
+ * `/webhooks/providers/:rail/:provider` (`routes/providerWebhookRoutes.js`).
  */
 router.post(
   "/webhooks/:provider",
   requireInternalWebhookCaller,
-  asyncHandler(settleExternalTransactionWebhook)
+  refuseDirectSettlement
 );
 
 /* -------------------------------------------------------------------------- */

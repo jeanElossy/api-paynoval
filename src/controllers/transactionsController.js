@@ -19,7 +19,7 @@ const {
   relaunchController,
 } = require("../services/transactions/handlers/adminActions");
 const {
-  settleExternalTransactionWebhook,
+  refuseDirectSettlement,
 } = require("../services/transactions/handlers/providerWebhookTransactions");
 
 /**
@@ -78,7 +78,7 @@ exports.reassignController = wrapController("reassignController", reassignContro
 exports.archiveController = wrapController("archiveController", archiveController);
 exports.relaunchController = wrapController("relaunchController", relaunchController);
 
-exports.settleExternalTransactionWebhook = wrapController(
-  "settleExternalTransactionWebhook",
-  settleExternalTransactionWebhook
+exports.refuseDirectSettlement = wrapController(
+  "refuseDirectSettlement",
+  refuseDirectSettlement
 );

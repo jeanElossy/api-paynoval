@@ -53,10 +53,17 @@ function clean(data = "") {
 /** Middleware Express : mêmes affectations que xss-clean. */
 function inputHtmlEscape() {
   return function inputHtmlEscapeMiddleware(req, _res, next) {
-    if (req.body) req.body = clean(req.body);
-    if (req.query) req.query = clean(req.query);
-    if (req.params) req.params = clean(req.params);
-    next();
+    try {
+      if (req.body) req.body = clean(req.body);
+      if (req.query) req.query = clean(req.query);
+      if (req.params) req.params = clean(req.params);
+    } catch (err) {
+      // Des milliers de niveaux imbriqués débordent la pile de `JSON.stringify` :
+      // c'est la requête qui est fautive (400), pas le serveur (500).
+      if (!(err instanceof RangeError)) return next(err);
+      return next(Object.assign(new Error("Requête trop imbriquée."), { status: 400, statusCode: 400, expose: true, code: "BODY_TOO_DEEP" }));
+    }
+    return next();
   };
 }
 

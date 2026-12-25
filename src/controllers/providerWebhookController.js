@@ -302,6 +302,16 @@ const {
   settleExternalTransaction,
 } = require("./externalSettlementController");
 
+/**
+ * Ce que l'opérateur lit en retour : un accusé, jamais notre comptabilité. Le
+ * résultat complet portait la marge, le compte et le nom de la trésorerie
+ * (test d'intrusion, 2026-12-24). Un opérateur n'a besoin que du code HTTP.
+ */
+const ACK_FIELDS = ["success", "duplicate", "ignored", "recorded", "reason", "message", "eventId"];
+function acknowledgement(body = {}) {
+  return Object.fromEntries(ACK_FIELDS.filter((f) => body?.[f] !== undefined).map((f) => [f, body[f]]));
+}
+
 function norm(value) {
   return String(value || "").trim().toLowerCase();
 }
@@ -936,13 +946,14 @@ async function providerWebhookController(req, res, next) {
       })
     );
 
-    return res.status(result.statusCode).json(result.body);
+    return res.status(result.statusCode).json(acknowledgement(result.body));
   } catch (err) {
     return next(err);
   }
 }
 
 module.exports = {
+  acknowledgement,
   providerWebhookController,
   providerWebhookTransaction: providerWebhookController,
 };

@@ -47,3 +47,10 @@ test("les copies des autres services sont identiques à l'octet près", { skip: 
   const mine = fs.readFileSync(path.join(__dirname, "..", "src", "middleware", "inputHtmlEscape.js"));
   for (const rel of present) assert.ok(fs.readFileSync(path.join(WORKSPACE, rel)).equals(mine), rel);
 });
+
+test("⚠️ un corps imbriqué des milliers de fois est refusé en 400, pas en panne 500", () => {
+  const body = JSON.parse('{"a":'.repeat(20000) + "1" + "}".repeat(20000));
+  let received;
+  inputHtmlEscape()({ body }, {}, (err) => { received = err; });
+  assert.deepEqual([received?.status, received?.code], [400, "BODY_TOO_DEEP"]);
+});

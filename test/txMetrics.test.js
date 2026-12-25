@@ -114,6 +114,19 @@ test("un adapter sans `collect` n'est pas cassé par l'enveloppe", async () => {
   assert.equal(wrapped.collect, undefined);
 });
 
+test("⚠️ un adapter GELÉ s'instrumente aussi : Monerails et Interac le sont", async () => {
+  // L'affectation levait une TypeError : aucun paiement mobile money réel ne
+  // partait, sur le vrai serveur seulement (constaté au banc, 2026-12-24).
+  const { tx, register } = makeMetrics();
+  const frozen = Object.freeze({ provider: "monerails", payout: async () => ({ ok: true, id: "po_1" }), healthcheck: () => "vivant" });
+
+  const wrapped = tx.instrumentAdapter(frozen, { provider: "monerails", rail: "mobilemoney" });
+
+  assert.deepEqual(await wrapped.payout({}), { ok: true, id: "po_1" });
+  assert.equal(wrapped.healthcheck(), "vivant");
+  assert.equal((await readMetric(register, "provider_requests_total")).values[0].labels.provider, "monerails");
+});
+
 test("une entrée non-objet est rendue inchangée", () => {
   const { tx } = makeMetrics();
   assert.equal(tx.instrumentAdapter(null, {}), null);

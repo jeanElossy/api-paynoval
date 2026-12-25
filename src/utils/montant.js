@@ -121,4 +121,17 @@ function exigerDevise(valeur, contexte) {
   return texte;
 }
 
-module.exports = { exigerMontant, exigerDevise, CODES };
+/**
+ * Montant écrit par un CLIENT, ou `NaN`. Un nombre, ou un texte qui n'est QUE ce
+ * nombre : `parseFloat` lisait 1000 dans `[1000]` comme dans « 1000abc », et la
+ * mise en forme du corps passe avant la validation, qui ne voyait que le
+ * résultat (test d'intrusion, 2026-12-24).
+ */
+function readAmount(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== "string" || !/^\s*-?\d[\d\s]*([.,]\d+)?\s*$/.test(v)) return NaN;
+  return Number(v.replace(/\s/g, "").replace(",", "."));
+}
+
+module.exports = {
+  readAmount, exigerMontant, exigerDevise, CODES };

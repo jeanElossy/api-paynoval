@@ -33,6 +33,13 @@ function executionFlags(result) {
   };
 }
 
+/*
+ * Pays du téléphone : celui que le serveur a verrouillé à l'initiation
+ * (`corridorLock`). Les champs `countryDest` et `countrySource` lus auparavant
+ * n'ont jamais été écrits : l'opérateur recevait « pays absent » et refusait
+ * tout (constaté au banc, 2026-12-24). Côté dépôt, aucun repli sur `tx.country`,
+ * qui est le pays du compte crédité, pas celui du téléphone.
+ */
 function buildMobileMoneyPayoutPayload(tx) {
   const md = tx.metadata || {};
   const ext = md.externalRecipient || {};
@@ -64,7 +71,7 @@ function buildMobileMoneyPayoutPayload(tx) {
     },
 
     phone: ext.phoneNumber || tx.recipientPhone || null,
-    country: tx.countryDest || md.countryDest || null,
+    country: md.corridorLock?.targetCountry || tx.country || null,
     operator: ext.operator || tx.operator || md.provider || null,
 
     sender: {
@@ -119,7 +126,7 @@ function buildMobileMoneyCollectionPayload(tx) {
     },
 
     phone: ext.phoneNumber || tx.senderPhone || null,
-    country: tx.countrySource || md.countrySource || null,
+    country: md.corridorLock?.sourceCountry || null,
     operator: ext.operator || tx.operator || md.provider || null,
 
     receiver: {
