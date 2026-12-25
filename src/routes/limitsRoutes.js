@@ -2,6 +2,7 @@
 
 /**
  * GET /api/v1/limits — les plafonds du client connecté (2026-10-17).
+ * GET /api/v1/limits/operator — montant minimum et maximum d'un opérateur mobile money (2026-12-25).
  */
 
 const express = require("express");
@@ -9,8 +10,9 @@ const { sharedRateLimit } = require("../middleware/sharedRateLimit");
 const { query } = require("express-validator");
 
 const { protect } = require("../middleware/authMiddleware");
+const { MOBILE_MONEY_OPERATORS } = require("../providers/providerSelector");
 const requestValidator = require("../middleware/requestValidator");
-const { getMyLimits } = require("../controllers/limitsController");
+const { getMyLimits, getOperatorLimits } = require("../controllers/limitsController");
 
 const router = express.Router();
 
@@ -34,6 +36,17 @@ router.get(
   query("currency").isString().trim().toUpperCase().matches(/^[A-Z]{3}$/).withMessage("Devise ISO 4217 requise."),
   requestValidator,
   getMyLimits
+);
+
+router.get(
+  "/operator",
+  protect,
+  limiteurLecture,
+  query("operation").isIn(["DEPOSIT", "WITHDRAW", "TRANSFER"]).withMessage("Opération inconnue."),
+  query("operator").isString().trim().toLowerCase().isIn(MOBILE_MONEY_OPERATORS).withMessage("Opérateur non servi."),
+  query("country").isString().trim().isLength({ min: 2, max: 60 }).withMessage("Pays requis."),
+  requestValidator,
+  getOperatorLimits
 );
 
 module.exports = router;

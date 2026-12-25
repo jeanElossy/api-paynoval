@@ -155,6 +155,11 @@ function makeSandboxAdapter({ rail, realAdapter, deps = null }) {
     collect: (input) => execute("collect", input),
     lookupAccountName,
 
+    /** Aucun opérateur réel derrière la simulation : aucun minimum ni maximum à annoncer. */
+    async amountLimits() {
+      return null;
+    },
+
     /**
      * Relecture chez le prestataire (interface Monerails, 2026-12-14). En
      * simulation il n'y a rien à relire : l'issue vient du worker de

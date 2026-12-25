@@ -67,6 +67,14 @@ const {
   getMonerailsClient,
 } = require("../monerails/monerailsClient");
 
+const operatorLimits = require("../monerails/operatorLimits");
+
+/** Liste des opérateurs : relue au bout de 10 min (leur propre cache), gardée 1 h si la relecture échoue. */
+const OPERATORS_FRESH_MS = 10 * 60 * 1000;
+const OPERATORS_STALE_MS = 60 * 60 * 1000;
+/** Après un échec, aucun nouvel appel pendant 1 min : un client n'attend pas 3 s à chaque écran. */
+const OPERATORS_RETRY_MS = 60 * 1000;
+
 /** Événements qui portent un règlement ; les autres sont acquittés sans effet. */
 const SETTLEMENT_EVENTS = Object.freeze(
   new Set([
@@ -597,8 +605,86 @@ function createMonerailsAdapter(overrides = {}) {
     };
   }
 
+  const operatorLists = new Map();
+
+  /** Lit la liste et dit au journal ce qu'elle contient : des NOMS de champs, jamais une valeur. */
+  async function readOperatorList(entry, { country, currency }) {
+    try {
+      const { client } = deps.getClient();
+      const res = await client.listOperators({ country, currency });
+      if (res.outcome !== OUTCOMES.OK) {
+        throw Object.assign(new Error("Liste des opérateurs refusée."), { code: res.error?.code });
+      }
+      Object.assign(entry, { list: res.data, readAt: deps.now(), failedAt: null });
+      logOperatorList(res.data, { country, currency });
+    } catch (err) {
+      entry.failedAt = deps.now();
+      deps.logger?.warn?.(
+        "[monerails] liste des opérateurs non lue — CONSÉQUENCE : montants minimum et maximum non vérifiés avant l'envoi",
+        { country, currency, code: err?.code || null }
+      );
+    }
+  }
+
+  function logOperatorList(list, { country, currency }) {
+    const readable = list.data.filter((item) =>
+      Object.values(operatorLimits.DIRECTIONS).some((d) => operatorLimits.limitsOfOperator(item, d, currency))
+    ).length;
+    const context = { country, currency, operators: list.data.length, readable, fields: operatorLimits.fieldNames(list) };
+
+    if (readable) deps.logger?.info?.("[monerails] montants minimum et maximum lus", context);
+    else {
+      deps.logger?.warn?.(
+        "[monerails] aucun montant minimum ni maximum reconnu — CONSÉQUENCE : le client n'est pas prévenu, l'opérateur tranche à l'envoi",
+        context
+      );
+    }
+  }
+
+  /** Liste des opérateurs d'un pays, en mémoire du processus. `null` : inconnue. Ne lève jamais. */
+  async function operatorList(target) {
+    const key = `${target.country}|${target.currency}`;
+    if (!operatorLists.has(key)) operatorLists.set(key, { list: null, readAt: 0, failedAt: null, pending: null });
+    const entry = operatorLists.get(key);
+    const usable = (maxAge) => (entry.list && deps.now() - entry.readAt < maxAge ? entry.list : null);
+
+    if (usable(OPERATORS_FRESH_MS)) return entry.list;
+
+    const waiting = entry.failedAt !== null && deps.now() - entry.failedAt < OPERATORS_RETRY_MS;
+    if (!waiting) {
+      if (!entry.pending) {
+        entry.pending = readOperatorList(entry, target).finally(() => {
+          entry.pending = null;
+        });
+      }
+      await entry.pending;
+    }
+    return usable(OPERATORS_STALE_MS);
+  }
+
+  /**
+   * Montants acceptés par un opérateur (`direction` : « collection » pour un
+   * dépôt, « payout » pour un versement) : `{ min, max }`, ou `null` si inconnu.
+   */
+  async function amountLimits({ operator, country, currency, direction } = {}) {
+    let target;
+    try {
+      target = {
+        code: toMonerailsOperator(operator),
+        country: normalizeCountry(country),
+        currency: String(currency || "").trim().toUpperCase(),
+      };
+    } catch (err) {
+      if (err instanceof MonerailsRuleError) return null;
+      throw err;
+    }
+    const item = operatorLimits.findOperator(await operatorList(target), target);
+    return operatorLimits.limitsOfOperator(item, direction, target.currency);
+  }
+
   return {
     provider: PROVIDER,
+    amountLimits,
     collect,
     payout,
     retrieve,

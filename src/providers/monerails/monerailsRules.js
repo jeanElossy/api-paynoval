@@ -338,8 +338,8 @@ function normalizeCountry(country) {
  * Numéro → chiffres internationaux SANS « + », forme des numéros de test de la
  * documentation (`2252100000001`) et des réponses (`customer.phone`).
  *
- * ⚠️ Point non tranché par la documentation (« format international ») : à
- * confirmer auprès de Monerails. Aucun indicatif n'est deviné : le numéro doit
+ * Confirmé par écrit par Monerails (2026-12-25) : numéro international SANS le
+ * « + ». Aucun indicatif n'est deviné : le numéro doit
  * arriver déjà international, et son indicatif doit être celui du pays.
  */
 function toMonerailsPhone(phone, country) {

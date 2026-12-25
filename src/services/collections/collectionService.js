@@ -49,6 +49,7 @@ const { sanitizeMobileMoneyNextAction } = require("../transactions/providers/nex
 const { publishDomainEvent } = require("../events/publisher");
 const { sendMoneyAlert } = require("../../utils/alert");
 const { getProviderAdapter } = require("../../providers/providerSelector");
+const { readOperatorLimits, operatorAmountRefusal } = require("../limits/operatorAmountLimits");
 const { getCountryRegion } = require("../transactions/handlers/corridorValidation");
 
 /**
@@ -393,6 +394,19 @@ async function initiateCollection(conn, entree = {}) {
     });
 
     return { intent: existant, replayed: true };
+  }
+
+  // Montant accepté par l'opérateur du payeur (2026-12-25) : refusé avant toute écriture.
+  if (rail === "mobilemoney") {
+    const limits = await readOperatorLimits({
+      operation: "DEPOSIT",
+      operator: provider,
+      mode: "live",
+      country: norm(entree.payer?.country),
+      currency,
+    });
+    const refusal = operatorAmountRefusal({ limits, amount });
+    if (refusal) throw new CollectionError(422, refusal.code, refusal.message);
   }
 
   const doc = {
