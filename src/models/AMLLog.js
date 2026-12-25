@@ -13,6 +13,8 @@ const AML_LOG_TYPES = Object.freeze([
   "review_approved",
   "review_rejected",
   "admin_reject",
+  // Réserve restée bloquée, rendue par `scripts/releaseStuckReserves.js`.
+  "reserve_repair",
   // Écrit depuis longtemps, jamais accepté : chaque annulation par l'équipe
   // perdait sa trace d'audit.
   "admin_cancel_refund",

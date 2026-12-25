@@ -110,6 +110,22 @@ function normalizeRoute(req) {
 }
 
 /**
+ * Le statut mesuré. Un refus VOULU (maintenance, fonction coupée par l'équipe)
+ * répond 503 : compté comme une erreur, chaque maintenance prévue levait une
+ * alerte critique et entamait la disponibilité (2026-12-25). Il devient
+ * `503_planned`, compté dans le trafic mais pas dans les erreurs.
+ *
+ * ⚠️ `SERVICE_STATUS_UNAVAILABLE` porte le même en-tête mais c'est une VRAIE
+ * panne (l'état du service est illisible) : il reste une erreur.
+ */
+function statusLabel(res) {
+  const status = String(res.statusCode);
+  const refusal = String(res.getHeader?.("X-PayNoval-Service-Control") || "");
+  const planned = res.statusCode >= 500 && refusal && refusal !== "SERVICE_STATUS_UNAVAILABLE";
+  return planned ? `${status}_planned` : status;
+}
+
+/**
  * Construit le jeu de métriques.
  *
  * @param {object} deps
@@ -180,7 +196,7 @@ function createMetrics({ client, registry = null, collectDefault = true } = {}) 
           {
             method: req.method,
             route: boundRoute(normalizeRoute(req)),
-            status: String(res.statusCode),
+            status: statusLabel(res),
           },
           seconds
         );
@@ -240,6 +256,7 @@ module.exports = {
   createMetrics,
   normalizeRoute,
   genericizePath,
+  statusLabel,
   MAX_ROUTES,
   DURATION_BUCKETS,
 };

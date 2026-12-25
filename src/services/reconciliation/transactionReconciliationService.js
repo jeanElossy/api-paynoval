@@ -37,6 +37,7 @@ const { getTxConn } = require("../../config/db");
 
 const { computeTrialBalance } = require("../ledger/doubleEntry");
 const { liveOnlyFilter } = require("../../utils/accountMode");
+const { AUTO_CANCELLABLE_STATUSES, getAutoCancelAfterDays } = require("../transactions/shared/autoCancelPolicy");
 
 let logger = console;
 try {
@@ -66,6 +67,14 @@ const ANOMALIES = Object.freeze({
 const STUCK_RESERVATION_MS = Number(
   process.env.RECONCILE_STUCK_RESERVATION_MS || 24 * 60 * 60 * 1000
 );
+
+/**
+ * Un envoi en attente garde sa réserve jusqu'à son échéance (7 jours) : c'est
+ * normal. Passé l'échéance, l'annulation automatique (toutes les 5 min) a une
+ * heure pour rendre l'argent.
+ */
+const AUTO_CANCEL_GRACE_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Tolérance d'arrondi : on compare de l'argent, pas des flottants. */
 const EPSILON = 0.0001;
@@ -516,10 +525,39 @@ async function orphansAmong(entries) {
  * d'annulation automatique doit les rendre ; s'il ne l'a pas fait passé le
  * délai, il faut le savoir.
  */
+/**
+ * La requête des réserves réellement bloquées. PURE.
+ *
+ * ⚠️ Le délai unique de 24 h signalait comme « bloqué » TOUT envoi que son
+ * destinataire n'avait pas validé le lendemain : une alerte critique permanente
+ * sur un fonctionnement normal (2026-12-25). Un état en attente se juge
+ * désormais sur SON échéance ; tous les autres gardent les 24 h.
+ */
+function stuckReservationQuery(now = new Date()) {
+  const at = (ms) => new Date(now.getTime() - ms);
+  return {
+    fundsReserved: true,
+    fundsCaptured: { $ne: true },
+    reserveReleased: { $ne: true },
+    $or: [
+      {
+        status: { $nin: ["completed", "refunded", ...AUTO_CANCELLABLE_STATUSES] },
+        fundsReservedAt: { $lt: at(STUCK_RESERVATION_MS) },
+      },
+      { status: { $in: AUTO_CANCELLABLE_STATUSES }, autoCancelAt: { $lt: at(AUTO_CANCEL_GRACE_MS) } },
+      // Échéance absente (anciennes transactions) : la même règle que l'annulation.
+      {
+        status: { $in: AUTO_CANCELLABLE_STATUSES },
+        autoCancelAt: null,
+        createdAt: { $lt: at(getAutoCancelAfterDays() * DAY_MS + AUTO_CANCEL_GRACE_MS) },
+      },
+    ],
+    ...NOT_SANDBOX,
+  };
+}
+
 async function checkStuckReservations({ limit }) {
   const Transaction = model("Transaction");
-
-  const before = new Date(Date.now() - STUCK_RESERVATION_MS);
   const anomalies = [];
 
   /**
@@ -529,14 +567,7 @@ async function checkStuckReservations({ limit }) {
    * soumission, qui ne rendait rien). L'exclure le rendait invisible.
    * Signalement seulement : la réconciliation ne corrige rien.
    */
-  const stuck = await Transaction.find({
-    fundsReserved: true,
-    fundsCaptured: { $ne: true },
-    reserveReleased: { $ne: true },
-    fundsReservedAt: { $lt: before },
-    status: { $nin: ["completed", "refunded"] },
-    ...NOT_SANDBOX,
-  })
+  const stuck = await Transaction.find(stuckReservationQuery())
     .select("_id reference status flow fundsReservedAt amount currency")
     .limit(limit)
     .lean();
@@ -714,5 +745,6 @@ module.exports = {
   checkOrphanLedgerEntries,
   findOrphanEntries,
   checkStuckReservations,
+  stuckReservationQuery,
   ANOMALIES,
 };
