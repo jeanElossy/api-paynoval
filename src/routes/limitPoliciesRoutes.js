@@ -12,7 +12,8 @@
 const express = require("express");
 const { param, body } = require("express-validator");
 
-const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
+const { LIMIT_STAFF_ROLES } = require("../services/limits/limitPolicyService");
 const requestValidator = require("../middleware/requestValidator");
 const ctrl = require("../controllers/limitsController");
 
@@ -20,22 +21,24 @@ const router = express.Router();
 
 const version = param("version").isInt({ min: 1 }).toInt();
 
-router.get("/", internalProtect, ctrl.listPolicies);
+const staff = staffOnly(LIMIT_STAFF_ROLES);
+
+router.get("/", staff, ctrl.listPolicies);
 
 router.post(
   "/",
-  internalProtect,
+  staff,
   body("limits").isObject().withMessage("Politique requise."),
   body("reason").isString().trim().isLength({ min: 10, max: 1000 }).withMessage("Motif de 10 à 1000 caractères."),
   requestValidator,
   ctrl.proposePolicy
 );
 
-router.post("/:version/approve", internalProtect, version, requestValidator, ctrl.approvePolicy);
+router.post("/:version/approve", staff, version, requestValidator, ctrl.approvePolicy);
 
 router.post(
   "/:version/reject",
-  internalProtect,
+  staff,
   version,
   body("reason").isString().trim().isLength({ min: 5, max: 1000 }).withMessage("Motif de rejet requis."),
   requestValidator,

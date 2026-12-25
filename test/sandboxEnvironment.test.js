@@ -251,7 +251,7 @@ test("le back-office agit sur un compte relu en base, jamais sur sa parole", () 
   const routes = fs.readFileSync(path.join(__dirname, "../src/routes/internalSandboxRoutes.js"), "utf8");
   assert.match(tools, /async function loadSandboxOwner/);
   assert.match(tools, /assertSandboxUser\(owner\)/);
-  assert.match(routes, /router\.use\(internalProtect\)/);
+  assert.match(routes, /router\.use\(serviceOnly\)/);
 });
 
 /* -------------------------------------------------------------------------- */

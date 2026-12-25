@@ -37,6 +37,7 @@ const {
 const config = require("../config");
 const { getVerificationKey, readKid } = require("../utils/jwtKeyring");
 const { isSessionToken } = require("../utils/tokenIssue");
+const { isAccountBlocked } = require("../services/transactions/shared/transactionEligibility");
 
 const isProd = process.env.NODE_ENV === "production";
 const hasJWKS = !!process.env.JWKS_URI;
@@ -488,6 +489,9 @@ exports.internalProtect = asyncHandler(async (req, _res, next) => {
   }
 
   req.user = mapUserToReqUser(user);
+  // Lu par `internalCaller.staffOnly`. `hiddenFromTransfers` ne bloque rien ici :
+  // c'est l'état normal d'un compte de l'équipe.
+  req.user.accountBlocked = isAccountBlocked({ ...user, hiddenFromTransfers: false });
   assertModeBoundary(req.user);
   req.auth = {
     internal: true,

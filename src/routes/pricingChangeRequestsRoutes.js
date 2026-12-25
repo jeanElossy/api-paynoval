@@ -21,19 +21,21 @@
  */
 
 const router = require("express").Router();
-const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
 
 const ctrl = require("../controllers/pricing/pricingChangeRequestsController");
 
-router.get("/", internalProtect, ctrl.list);
-router.post("/", internalProtect, ctrl.create);
+const staff = staffOnly();
 
-router.get("/:id", internalProtect, ctrl.getById);
-router.get("/:id/preview", internalProtect, ctrl.preview);
+router.get("/", staff, ctrl.list);
+router.post("/", staff, ctrl.create);
 
-router.post("/:id/approve", internalProtect, ctrl.approve);
-router.post("/:id/reject", internalProtect, ctrl.reject);
-router.post("/:id/cancel", internalProtect, ctrl.cancel);
+router.get("/:id", staff, ctrl.getById);
+router.get("/:id/preview", staff, ctrl.preview);
+
+router.post("/:id/approve", staff, ctrl.approve);
+router.post("/:id/reject", staff, ctrl.reject);
+router.post("/:id/cancel", staff, ctrl.cancel);
 
 /**
  * ⚠️ Réparation du mode dégradé — SUPERADMIN UNIQUEMENT côté passerelle.
@@ -42,6 +44,6 @@ router.post("/:id/cancel", internalProtect, ctrl.cancel);
  * conserver ici demanderait à Tx-Core de charger l'utilisateur, c'est-à-dire de
  * refaire le travail d'authentification qu'on vient de lui retirer.
  */
-router.post("/:id/retry-apply", internalProtect, ctrl.retryApply);
+router.post("/:id/retry-apply", staff, ctrl.retryApply);
 
 module.exports = router;

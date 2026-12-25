@@ -32,7 +32,7 @@
  */
 
 const router = require("express").Router();
-const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
 
 const ctrl = require("../controllers/pricing/fxRulesController");
 const { routeRetiree } = require("./pricingDeprecation");
@@ -44,13 +44,15 @@ const gone = routeRetiree({
     "et cette collection n'était plus lue par aucun calcul de prix.",
 });
 
-router.get("/", internalProtect, ctrl.list);
-router.get("/:id", internalProtect, ctrl.getById);
+const staff = staffOnly();
+
+router.get("/", staff, ctrl.list);
+router.get("/:id", staff, ctrl.getById);
 
 /* ── Écritures retirées ──────────────────────────────────────────────────── */
-router.post("/", internalProtect, gone);
-router.put("/:id", internalProtect, gone);
-router.patch("/:id", internalProtect, gone);
-router.delete("/:id", internalProtect, gone);
+router.post("/", staff, gone);
+router.put("/:id", staff, gone);
+router.patch("/:id", staff, gone);
+router.delete("/:id", staff, gone);
 
 module.exports = router;

@@ -37,6 +37,7 @@
 
 const router = require("express").Router();
 const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
 
 const ctrl = require("../controllers/pricing/exchangeRatesController");
 const { routeRetiree } = require("./pricingDeprecation");
@@ -54,13 +55,15 @@ const gone = routeRetiree({
  * le sert derrière sa signature publique et son limiteur de débit ; ici, sur le
  * réseau privé, le jeton interne s'applique comme aux autres.
  */
+const staff = staffOnly();
+
 router.get("/rate", internalProtect, ctrl.getRatePublic);
 
-router.get("/", internalProtect, ctrl.listRates);
+router.get("/", staff, ctrl.listRates);
 
 /* ── Écritures retirées ──────────────────────────────────────────────────── */
-router.post("/", internalProtect, gone);
-router.put("/:id", internalProtect, gone);
-router.delete("/:id", internalProtect, gone);
+router.post("/", staff, gone);
+router.put("/:id", staff, gone);
+router.delete("/:id", staff, gone);
 
 module.exports = router;

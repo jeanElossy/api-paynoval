@@ -95,8 +95,13 @@ test("aucune route de tarification n'est servie sans le jeton interne", () => {
       fs.readFileSync(path.join(DOSSIER_ROUTES, fichier), "utf8")
     );
 
+    // `staff` = `staffOnly()` : jeton interne PUIS rôle relu en base. Le nom ne
+    // vaut que si le fichier le définit ainsi (comportement : `internalCaller.test.js`).
+    const staff = /^const staff = staffOnly\(/m.test(source);
+
     for (const route of routesDeclarees(source)) {
-      if (!route.arguments.includes("internalProtect")) {
+      const guarded = route.arguments.includes("internalProtect") || (staff && /,\s*staff\s*,/.test(route.arguments));
+      if (!guarded) {
         fautives.push(`${fichier} → router.${route.verbe}(${route.arguments.trim()})`);
       }
     }

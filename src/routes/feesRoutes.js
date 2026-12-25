@@ -49,6 +49,7 @@
 
 const router = require("express").Router();
 const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
 
 const feesCtrl = require("../controllers/pricing/feesController");
 const { routeRetiree } = require("./pricingDeprecation");
@@ -59,15 +60,17 @@ const gone = routeRetiree({
 });
 
 /** Simulation : lecture, servie aussi au public via le relais de la passerelle. */
+const staff = staffOnly();
+
 router.get("/simulate", internalProtect, feesCtrl.simulateFee);
 
-router.get("/", internalProtect, feesCtrl.getFees);
-router.get("/:id", internalProtect, feesCtrl.getFeeById);
+router.get("/", staff, feesCtrl.getFees);
+router.get("/:id", staff, feesCtrl.getFeeById);
 
 /* ── Écritures retirées ──────────────────────────────────────────────────── */
-router.post("/", internalProtect, gone);
-router.put("/:id", internalProtect, gone);
-router.patch("/:id", internalProtect, gone);
-router.delete("/:id", internalProtect, gone);
+router.post("/", staff, gone);
+router.put("/:id", staff, gone);
+router.patch("/:id", staff, gone);
+router.delete("/:id", staff, gone);
 
 module.exports = router;

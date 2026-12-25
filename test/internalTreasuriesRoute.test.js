@@ -153,5 +153,5 @@ test("la route est montée derrière le jeton interne", () => {
     "utf8"
   );
 
-  assert.match(source, /router\.post\(\s*"\/treasuries\/ensure",\s*internalProtect/);
+  assert.match(source, /router\.post\(\s*"\/treasuries\/ensure",\s*serviceOnly/);
 });

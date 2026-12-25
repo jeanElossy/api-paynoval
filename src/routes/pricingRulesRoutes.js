@@ -21,7 +21,7 @@
  */
 
 const router = require("express").Router();
-const { internalProtect } = require("../middleware/authMiddleware");
+const { staffOnly } = require("../middleware/internalCaller");
 
 const {
   listPricingRules,
@@ -40,9 +40,11 @@ const {
  *
  * Ne pas les rétablir « temporairement ».
  */
-router.get("/", internalProtect, listPricingRules);
-router.get("/coverage-gaps", internalProtect, listCoverageGaps);
-router.get("/:id", internalProtect, getPricingRuleById);
-router.get("/:id/versions", internalProtect, listPricingRuleVersions);
+const staff = staffOnly();
+
+router.get("/", staff, listPricingRules);
+router.get("/coverage-gaps", staff, listCoverageGaps);
+router.get("/:id", staff, getPricingRuleById);
+router.get("/:id/versions", staff, listPricingRuleVersions);
 
 module.exports = router;

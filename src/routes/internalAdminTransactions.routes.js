@@ -5,6 +5,14 @@
 const express = require("express");
 const { getInflight } = require("../controllers/internalServiceControl.controller");
 const { verifyInternalToken } = require("../middleware/verifyInternalToken");
+const { staffOnly } = require("../middleware/internalCaller");
+
+/**
+ * Conformité et journal AML sont lus par la PASSERELLE, qui présente son propre
+ * jeton : `verifyInternalToken` la refusait dès que les jetons étaient distincts,
+ * et ne savait rien de la personne. Mêmes rôles que `adminComplianceRoutes`.
+ */
+const COMPLIANCE_READERS = ["admin", "superadmin", "compliance", "fraud-analyst", "readonly"];
 
 const {
   listInternalAdminTransactions,
@@ -142,11 +150,11 @@ router.post(
  */
 router.get(
   "/internal/admin/compliance/transactions",
-  verifyInternalToken,
+  staffOnly(COMPLIANCE_READERS),
   listComplianceCases
 );
 
-router.get("/internal/admin/aml/logs", verifyInternalToken, listAmlLogs);
+router.get("/internal/admin/aml/logs", staffOnly(), listAmlLogs);
 
 /* Read models and decisions for the console; the backend applies the roles. */
 router.get("/internal/admin/reconciliation/latest", verifyInternalToken, riskAdmin.latestReconciliation);
