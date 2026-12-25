@@ -83,7 +83,8 @@ test("le règlement « échec » passe par la même fonction", () => {
 });
 
 test("la réconciliation signale aussi les échecs et annulations à réserve jamais libérée", () => {
-  const src = read("src/services/reconciliation/transactionReconciliationService.js");
-  assert.match(src, /status: \{ \$nin: \["completed", "refunded"\] \}/);
-  assert.doesNotMatch(src, /\$nin: \["cancelled", "failed", "completed", "refunded"\]/);
+  const { stuckReservationQuery } = require("../src/services/reconciliation/transactionReconciliationService");
+  const [{ status }] = stuckReservationQuery().$or;
+  assert.ok(status.$nin.includes("completed"));
+  assert.equal(status.$nin.includes("failed") || status.$nin.includes("cancelled"), false);
 });

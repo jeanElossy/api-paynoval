@@ -1,0 +1,127 @@
+"use strict";
+
+/**
+ * RENDRE UNE RÉSERVE BLOQUÉE — sur une vraie base.
+ *
+ * `test/stuckReserves.test.js` prouve la décision. Ici : l'argent. Dix
+ * lancements simultanés ne le rendent qu'une fois, le portefeuille et le grand
+ * livre restent d'accord, et un cas douteux n'est pas touché.
+ */
+
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+
+const H = require("./lib/harness");
+
+const DEVISE = "XOF";
+const MODE = "live";
+const users = [];
+const txIds = [];
+
+let ledgerService;
+let repair;
+let reconciliation;
+let Transaction;
+
+before(async () => {
+  const e = await H.ouvrir();
+  await H.verifierIndex();
+  ledgerService = require("../src/services/ledgerService");
+  repair = require("../src/services/transactions/stuckReserveRepair");
+  reconciliation = require("../src/services/reconciliation/walletLedgerReconciliationService");
+  Transaction = require("../src/models/Transaction")(e.txConn);
+});
+
+after(async () => {
+  await Transaction.collection.deleteMany({ _id: { $in: txIds } });
+  await H.nettoyer({ userIds: users, transactionIds: txIds });
+  await H.fermer();
+});
+
+const dec = (n) => mongoose.Types.Decimal128.fromString(String(n));
+
+/** Un client crédité de 10 000, dont `amount` est resté réservé derrière une transaction close. */
+async function blocked({ amount = 4000, status = "cancelled", metadata = null } = {}) {
+  const sender = new mongoose.Types.ObjectId();
+  const credit = { _id: new mongoose.Types.ObjectId(), reference: `SRC-${sender}`, flow: "PAYNOVAL_INTERNAL_TRANSFER", mode: MODE };
+  const old = new Date(Date.now() - 20 * 24 * 3600 * 1000);
+  const tx = {
+    _id: new mongoose.Types.ObjectId(),
+    reference: `SRR-${new mongoose.Types.ObjectId()}`,
+    mode: MODE,
+    flow: "PAYNOVAL_INTERNAL_TRANSFER",
+    provider: "paynoval",
+    status,
+    sender,
+    receiver: new mongoose.Types.ObjectId(),
+    userId: sender,
+    amount: dec(amount),
+    amountSource: dec(amount),
+    currency: DEVISE,
+    currencySource: DEVISE,
+    money: { source: { amount, currency: DEVISE } },
+    fundsReserved: true,
+    fundsReservedAt: old,
+    createdAt: old,
+    updatedAt: old,
+    metadata,
+  };
+  users.push(sender);
+  txIds.push(credit._id, tx._id);
+
+  await ledgerService.creditReceiverFunds({ transaction: credit, receiverId: sender, amount: 10000, currency: DEVISE });
+  await ledgerService.reserveSenderFunds({ transaction: tx, senderId: sender, amount, currency: DEVISE });
+  await Transaction.collection.insertOne(tx);
+  return { tx, sender };
+}
+
+const walletOf = async (user) => {
+  const e = await H.ouvrir();
+  const w = await e.Wallet.findOne({ user, currency: DEVISE }).lean();
+  return { available: Number(w.availableAmount), reserved: Number(w.reservedAmount), total: Number(w.amount) };
+};
+
+test("dix lancements simultanés ⇒ l'argent est rendu UNE fois, comptes d'accord", async () => {
+  const { tx, sender } = await blocked();
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+
+  const plan = await repair.planStuckReserves();
+  assert.equal(plan.find((p) => String(p.tx._id) === String(tx._id))?.action, "release");
+
+  const r = await H.rafale(10, () => repair.releaseStuckReserve(tx._id));
+  assert.equal(r.reussites.filter((x) => x.released).length, 1, JSON.stringify([...r.parCause]));
+
+  assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
+
+  const e = await H.ouvrir();
+  const entries = await e.LedgerEntry.find({ transactionId: tx._id }).lean();
+  assert.deepEqual(entries.map((x) => x.entryType).sort(), ["RESERVE", "RESERVE", "RESERVE_RELEASE", "RESERVE_RELEASE"]);
+  await H.assertBalanceFerme({ transactionId: { $in: txIds } }, "après la réparation");
+  assert.equal((await reconciliation.reconcileOneWallet({ userId: sender, currency: DEVISE })).verdict, "OK");
+
+  const saved = await Transaction.findById(tx._id).select("+metadata").lean();
+  assert.equal(saved.reserveReleased, true);
+  assert.equal(saved.status, "cancelled");
+  assert.equal(saved.metadata.reserveRepair.amount, 4000);
+
+  assert.equal((await repair.planStuckReserves()).some((p) => String(p.tx._id) === String(tx._id)), false);
+});
+
+test("partie chez le prestataire sans refus écrit ⇒ rien n'est rendu", async () => {
+  const { tx, sender } = await blocked({ status: "failed", metadata: { execution: { submittedAt: "2026-12-01" } } });
+
+  const step = (await repair.planStuckReserves()).find((p) => String(p.tx._id) === String(tx._id));
+  assert.equal(step.action, "review");
+  assert.equal((await repair.releaseStuckReserve(tx._id)).released, false);
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+});
+
+test("un envoi en attente dans ses 7 jours n'est même pas retenu", async () => {
+  const { tx } = await blocked({ status: "pending" });
+  await Transaction.collection.updateOne(
+    { _id: tx._id },
+    { $set: { autoCancelAt: new Date(Date.now() + 24 * 3600 * 1000) } }
+  );
+  assert.equal((await repair.planStuckReserves()).some((p) => String(p.tx._id) === String(tx._id)), false);
+});
