@@ -218,9 +218,20 @@ async function lookupAccountName({ rail, provider, mode, phoneE164, userId = nul
   return adapter.lookupAccountName({ phoneE164, userId, mode: resolvedMode });
 }
 
+/**
+ * Montants minimum et maximum d'un opérateur (2026-12-25), même aiguillage que
+ * les ordres. `null` : inconnus, ou capacité absente chez ce prestataire.
+ */
+async function amountLimits({ rail, provider, mode, operator, country, currency, direction, appEnv = APP_ENV }) {
+  const adapter = getProviderAdapter({ rail, provider, mode, appEnv });
+  if (typeof adapter?.amountLimits !== "function") return null;
+  return adapter.amountLimits({ operator, country, currency, direction });
+}
+
 module.exports = {
   getProviderAdapter,
   lookupAccountName,
+  amountLimits,
   getMobileMoneyAdapter,
   MOBILE_MONEY_OPERATORS,
   // Pas de `getBankAdapter` : le rail bancaire a été retiré le 2026-08-26 (§1).

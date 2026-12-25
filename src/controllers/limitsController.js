@@ -6,6 +6,9 @@
  *   GET  /api/v1/limits?currency=XOF          le client : ses plafonds, ce qu'il
  *                                             a utilisé, ce qui reste, quand ça
  *                                             se libère (écran « Mes plafonds ») ;
+ *   GET  /api/v1/limits/operator              montant minimum et maximum de
+ *                                             l'opérateur mobile money choisi,
+ *                                             pour prévenir AVANT l'envoi ;
  *   /api/v1/limit-policies (interne)          la conformité : historique,
  *                                             proposition, approbation et rejet
  *                                             à quatre yeux.
@@ -14,6 +17,8 @@
  */
 
 const { getLimitService } = require("../services/limits/limitService");
+const { readOperatorLimits } = require("../services/limits/operatorAmountLimits");
+const { COUNTRY_RULES, getCountryKey } = require("../services/transactions/handlers/corridorValidation");
 const { getLimitPolicyService } = require("../services/limits/limitPolicyService");
 const { LimitError } = require("../services/limits/limitPolicy");
 
@@ -32,6 +37,27 @@ exports.getMyLimits = async (req, res, next) => {
     return res.status(200).json({ success: true, data });
   } catch (err) {
     if (err instanceof LimitError) return sendLimitError(res, err);
+    return next(err);
+  }
+};
+
+/**
+ * `known: false` : l'opérateur ne donne pas ses montants, l'app n'affiche rien
+ * et ne bloque rien ; le même contrôle est refait à l'initiation.
+ */
+exports.getOperatorLimits = async (req, res, next) => {
+  try {
+    const { operation, operator, country } = req.query;
+    const rule = COUNTRY_RULES[getCountryKey(country)];
+    const currency = rule?.currency || null;
+    const limits = rule
+      ? await readOperatorLimits({ operation, operator, mode: req.user.mode, country: rule.iso, currency })
+      : null;
+    return res.status(200).json({
+      success: true,
+      data: { operation, operator, country: rule?.iso || null, currency, known: !!limits, min: limits?.min ?? null, max: limits?.max ?? null },
+    });
+  } catch (err) {
     return next(err);
   }
 };

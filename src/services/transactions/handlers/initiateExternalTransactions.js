@@ -14,6 +14,7 @@ const runtime = require("../shared/runtime");
 const { openStepUpReview } = require("../../risk/stepUpReview");
 const { getLimitService } = require("../../limits/limitService");
 const { operationsOfTransaction, railOfTransaction } = require("../../limits/limitUsage");
+const { assertOperatorAmount } = require("../../limits/operatorAmountLimits");
 const { validationService, logTransaction, logger, normCur, generateTransactionRef, reserveSenderFunds, normalizePricingSnapshot, normalizeTreasurySystemType, startTxSession, maybeSessionOpts, runInTransaction, safeAbort, safeEndSession } = runtime;
 
 /**
@@ -800,6 +801,19 @@ async function initiateOutboundExternal(req, res, next) {
       currencyTargetISO,
     });
 
+    // Montant que l'opérateur VERSERA : refusé ici, rien n'est réservé ni débité.
+    if (flow === OUTBOUND_EXTERNAL_FLOWS.PAYNOVAL_TO_MOBILEMONEY_PAYOUT) {
+      await assertOperatorAmount({
+        operation: operationType,
+        provider,
+        operator: externalRecipientMeta.operator || provider,
+        mode: resolveUserMode(senderUser),
+        country: corridorLock.lockedTargetCountry,
+        currency: currencyTargetISO,
+        amount: pricingCtx.amountTargetStd,
+      });
+    }
+
     /**
      * GARDE-FOU « NOUVEAU NUMÉRO » (décision du 2026-12-15) — premier envoi vers
      * un numéro jamais payé avec succès par ce compte : plafonné (100 000 F CFA
@@ -1570,6 +1584,19 @@ async function initiateInboundExternal(req, res, next) {
       currencySourceISO,
       currencyTargetISO,
     });
+
+    // Montant que le client PAIERA chez son opérateur : refusé avant toute écriture.
+    if (flow === INBOUND_EXTERNAL_FLOWS.MOBILEMONEY_COLLECTION_TO_PAYNOVAL) {
+      await assertOperatorAmount({
+        operation: "DEPOSIT",
+        provider,
+        operator: externalSourceMeta.operator || provider,
+        mode: resolveUserMode(receiverUser),
+        country: corridorLock.lockedSourceCountry,
+        currency: currencySourceISO,
+        amount: pricingCtx.amountSourceStd,
+      });
+    }
 
     // Toujours du serveur : la référence rattache webhooks et support.
     const reference = await generateTransactionRef();

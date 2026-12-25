@@ -38,6 +38,7 @@ const {
 } = require("./monerailsRules");
 
 const PROVIDER = "monerails";
+const OPERATORS_MAX_WAIT_MS = 3000;
 
 function clampInt(raw, fallback, min, max) {
   const n = Number(String(raw ?? "").trim());
@@ -150,6 +151,25 @@ function assertLivemode(data, expectedLivemode) {
   }
 }
 
+/**
+ * DONNÉE DE RÉFÉRENCE (liste des opérateurs, 2026-12-25) : elle ne porte pas
+ * `livemode` et ne déplace aucun argent. Son absence est admise ICI seulement ;
+ * présent, il doit toujours être celui du monde attendu.
+ */
+function assertReferenceLivemode(data, expectedLivemode) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.data)) {
+    throw new MonerailsModeMismatchError("Liste Monerails illisible.");
+  }
+
+  for (const item of [data, ...data.data]) {
+    if (item && item.livemode !== undefined && item.livemode !== expectedLivemode) {
+      throw new MonerailsModeMismatchError(
+        `Liste Monerails d'un autre monde reçue (attendu livemode=${expectedLivemode}).`
+      );
+    }
+  }
+}
+
 function pickApiError(data) {
   const err = data && typeof data === "object" && data.error && typeof data.error === "object"
     ? data.error
@@ -184,7 +204,7 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
     throw new Error("createMonerailsClient : monde attendu (expectedLivemode) obligatoire.");
   }
 
-  async function call({ method, path, body, idempotencyKey, query }) {
+  async function call({ method, path, body, idempotencyKey, query, maxWaitMs, assertWorld = assertLivemode }) {
     let res;
 
     try {
@@ -193,7 +213,7 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
         url: `${MONERAILS_BASE_URL}${path}`,
         params: query,
         data: body,
-        timeout: timeoutMs,
+        timeout: maxWaitMs ? Math.min(timeoutMs, maxWaitMs) : timeoutMs,
         maxRedirects: 0,
         validateStatus: () => true,
         headers: {
@@ -221,7 +241,7 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
     const outcome = classifyResponse({ status, errorCode: apiError?.code });
 
     if (outcome === OUTCOMES.OK) {
-      assertLivemode(data, expectedLivemode);
+      assertWorld(data, expectedLivemode);
     }
 
     const headers = res?.headers || {};
@@ -276,6 +296,16 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
       call({ method: "POST", path: `/collections/${requirePathId(id)}/resend_otp` }),
 
     getBalance: () => call({ method: "GET", path: "/balance" }),
+
+    /** Opérateurs d'un pays, avec leurs montants minimum et maximum. Attente courte : un client patiente. */
+    listOperators: ({ country, currency }) =>
+      call({
+        method: "GET",
+        path: "/operators",
+        query: { country, currency },
+        maxWaitMs: OPERATORS_MAX_WAIT_MS,
+        assertWorld: assertReferenceLivemode,
+      }),
   });
 }
 
