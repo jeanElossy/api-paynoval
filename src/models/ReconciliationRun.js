@@ -170,6 +170,19 @@ const reconciliationRunSchema = new mongoose.Schema(
       lastRotationAt: { type: Date, default: null },
     },
 
+    /**
+     * Balance de TOUT le grand livre (2026-12-25, `services/ledger/globalTrialBalance.js`).
+     *
+     * `checked: false` = le contrôle n'a pas pu se faire : ce n'est PAS un
+     * équilibre. Absent des rapports antérieurs à cette date. Les montants sont
+     * des chaînes décimales exactes ; `clearing` donne le solde de chaque compte
+     * de compensation, donc les fonds en transit et la position de change.
+     */
+    globalLedger: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+
     healthy: { type: Boolean, default: null, index: true },
 
     /** Compte EXACT, indépendant de l'échantillon stocké. */

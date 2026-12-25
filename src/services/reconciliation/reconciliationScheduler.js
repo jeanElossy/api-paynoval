@@ -51,6 +51,7 @@ const {
 const {
   reconcileWalletsAgainstLedger,
 } = require("./walletLedgerReconciliationService");
+const { checkGlobalLedger } = require("../ledger/globalTrialBalance");
 
 let logger = console;
 try {
@@ -123,13 +124,15 @@ function axeWalletLedgerActif() {
   );
 }
 
-function mergeReports(internal, provider, walletLedger = null, monerails = null) {
+function mergeReports(internal, provider, walletLedger = null, monerails = null, globalLedger = null) {
   const anomalies = [
     ...(Array.isArray(internal?.anomalies) ? internal.anomalies : []),
     ...(Array.isArray(provider?.anomalies) ? provider.anomalies : []),
     ...(Array.isArray(walletLedger?.anomalies) ? walletLedger.anomalies : []),
     // Quatrième axe (2026-12-15) : ce que Monerails a réellement exécuté.
     ...(Array.isArray(monerails?.anomalies) ? monerails.anomalies : []),
+    // Cinquième axe (2026-12-25) : la balance de TOUT le grand livre.
+    ...(Array.isArray(globalLedger?.anomalies) ? globalLedger.anomalies : []),
   ];
 
   return {
@@ -185,7 +188,34 @@ function construireEtatBalayage(walletLedger, reprise) {
   };
 }
 
-function buildRunDocument(report, { workerId, startedAt, durationMs, walletLedgerSweep = null }) {
+/**
+ * L'état de la balance globale à conserver avec le rapport.
+ *
+ * ⚠️ TROIS ÉTATS, JAMAIS CONFONDUS : équilibré, déséquilibré, NON VÉRIFIÉ. Un
+ * contrôle en échec qui se lirait « équilibré » serait pire que son absence.
+ */
+function etatGrandLivreGlobal(globalLedger, error = null) {
+  if (!globalLedger) {
+    return { checked: false, balanced: null, error: String(error?.message || error || "non exécuté").slice(0, 500) };
+  }
+  return {
+    checked: true,
+    balanced: globalLedger.balanced === true,
+    checkedAt: globalLedger.checkedAt || null,
+    durationMs: globalLedger.durationMs ?? null,
+    entries: globalLedger.entries || 0,
+    skippedLegacyEntries: globalLedger.skippedLegacyEntries || 0,
+    unreadable: globalLedger.unreadable || 0,
+    currencies: globalLedger.currencies || [],
+    clearing: globalLedger.clearing || [],
+    error: null,
+  };
+}
+
+function buildRunDocument(
+  report,
+  { workerId, startedAt, durationMs, walletLedgerSweep = null, globalLedger = null }
+) {
   const anomalies = Array.isArray(report?.anomalies) ? report.anomalies : [];
 
   return {
@@ -213,6 +243,7 @@ function buildRunDocument(report, { workerId, startedAt, durationMs, walletLedge
       settlementTimeoutSkipped: report?.registry?.settlementTimeoutSkipped === true,
     },
     walletLedgerSweep,
+    globalLedger,
     healthy: anomalies.length === 0,
     anomalyCount: anomalies.length,
     anomaliesByType: summarizeAnomalies(anomalies),
@@ -364,7 +395,24 @@ async function runReconciliationOnce({
             message: err?.message || String(err),
           });
         }
-        const report = mergeReports(internal, provider, walletLedger, monerails);
+
+        /**
+         * Balance de TOUT le grand livre (2026-12-25), lecture seule. Son échec
+         * n'annule pas les autres axes, mais il est ENREGISTRÉ : la supervision
+         * lève une alerte critique quand ce contrôle n'a pas pu se faire.
+         */
+        let globalLedger = null;
+        let globalLedgerError = null;
+        try {
+          globalLedger = await checkGlobalLedger({ LedgerEntry: getTxConn().models.LedgerEntry });
+        } catch (err) {
+          globalLedgerError = err;
+          logger.error?.("[RECONCILE] balance globale du grand livre NON VÉRIFIÉE ce tour", {
+            message: err?.message || String(err),
+          });
+        }
+
+        const report = mergeReports(internal, provider, walletLedger, monerails, globalLedger);
         const durationMs = Date.now() - t0;
 
         const doc = buildRunDocument(report, {
@@ -372,6 +420,7 @@ async function runReconciliationOnce({
           startedAt,
           durationMs,
           walletLedgerSweep: construireEtatBalayage(walletLedger, reprise),
+          globalLedger: etatGrandLivreGlobal(globalLedger, globalLedgerError),
         });
 
         await runModel().create(doc);
@@ -597,6 +646,12 @@ function startReconciliationWorker({
     return null;
   }
 
+  // Plancher à 1 minute : une valeur trop basse transformerait un contrôle en
+  // charge permanente sur la base.
+  const period = Math.max(60_000, Number(intervalMs) || 24 * 3600 * 1000);
+  // On ne contrôle jamais moins souvent qu'on ne balaie.
+  const checkEvery = Math.max(1_000, Math.min(Number(checkEveryMs) || CHECK_EVERY_MS, period));
+
   /**
    * ⚠️ CETTE MESURE N'EST PAS CELLE DE `reconciliation_last_run_age_seconds`.
    *
@@ -604,13 +659,7 @@ function startReconciliationWorker({
    * dit quand la réconciliation a réellement BALAYÉ, quelle que soit
    * l'instance. Celle-ci dit que la BOUCLE DE CETTE INSTANCE est vivante.
    */
-  const metrics = declareWorker(WORKERS.RECONCILIATION, { logger });
-
-  // Plancher à 1 minute : une valeur trop basse transformerait un contrôle en
-  // charge permanente sur la base.
-  const period = Math.max(60_000, Number(intervalMs) || 24 * 3600 * 1000);
-  // On ne contrôle jamais moins souvent qu'on ne balaie.
-  const checkEvery = Math.max(1_000, Math.min(Number(checkEveryMs) || CHECK_EVERY_MS, period));
+  const metrics = declareWorker(WORKERS.RECONCILIATION, { periodMs: checkEvery, logger });
 
   let inFlight = null;
 
@@ -649,7 +698,8 @@ function startReconciliationWorker({
       `[RECONCILE] échéance passée (${formatAge(decision.ageMs)}) — balayage lancé.`
     );
     const outcome = await sweep();
-    return { ran: outcome?.ran === true, reason: decision.reason };
+    // L'échec rendu par le verrou remonte : `metrics.record` le compte.
+    return { ran: outcome?.ran === true, reason: decision.reason, error: outcome?.error };
   };
 
   /**
@@ -725,4 +775,5 @@ module.exports = {
   buildRunDocument,
   mergeReports,
   construireEtatBalayage,
+  etatGrandLivreGlobal,
 };

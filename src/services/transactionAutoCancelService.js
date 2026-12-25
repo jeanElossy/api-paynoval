@@ -650,7 +650,8 @@ function startTransactionAutoCancelWorker({
     };
   }
 
-  const metrics = declareWorker(WORKERS.TX_AUTO_CANCEL, { logger });
+  const period = Math.max(30_000, Number(intervalMs));
+  const metrics = declareWorker(WORKERS.TX_AUTO_CANCEL, { periodMs: period, logger });
 
   const wid = workerId || buildWorkerId();
 
@@ -690,7 +691,7 @@ function startTransactionAutoCancelWorker({
 
   run();
 
-  const timer = setInterval(run, Math.max(30_000, Number(intervalMs)));
+  const timer = setInterval(run, period);
 
   if (typeof timer.unref === "function") {
     timer.unref();

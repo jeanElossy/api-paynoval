@@ -278,11 +278,10 @@ function startSettlementReplayWorker({
     return null;
   }
 
-  const metrics = declareWorker(WORKERS.SETTLEMENT_REPLAY, { logger });
-
   // Plancher à 1 minute : plus court transformerait un rattrapage en charge
   // permanente sur le chemin de l'argent.
   const period = Math.max(60_000, Number(intervalMs) || 15 * 60 * 1000);
+  const metrics = declareWorker(WORKERS.SETTLEMENT_REPLAY, { periodMs: period, logger });
 
   const tick = async () => {
     try {

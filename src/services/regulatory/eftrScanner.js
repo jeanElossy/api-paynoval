@@ -99,8 +99,8 @@ function startEftrScanWorker({ env = process.env, logger = console, intervalMs }
     return null;
   }
 
-  const metrics = declareWorker(WORKERS.REGULATORY_EFTR, { logger });
   const period = Math.max(5 * 60_000, Number(intervalMs || env.REGULATORY_EFTR_INTERVAL_MS) || 60 * 60_000);
+  const metrics = declareWorker(WORKERS.REGULATORY_EFTR, { periodMs: period, logger });
 
   const tick = async () => {
     try {

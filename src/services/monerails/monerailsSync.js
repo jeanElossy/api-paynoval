@@ -298,8 +298,8 @@ function startMonerailsSyncWorker({
     return null;
   }
 
-  const metrics = declareWorker(WORKERS.MONERAILS_SYNC, { logger });
   const period = Math.max(60_000, Number(intervalMs) || 5 * 60 * 1000);
+  const metrics = declareWorker(WORKERS.MONERAILS_SYNC, { periodMs: period, logger });
 
   const tick = async () => {
     try {

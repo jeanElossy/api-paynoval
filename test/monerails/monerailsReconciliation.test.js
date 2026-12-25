@@ -117,5 +117,5 @@ test("câblage : LECTURE SEULE, et branché dans le tour de réconciliation sans
   assert.doesNotMatch(src, /\.(save|updateOne|updateMany|create|insertMany|deleteOne|findOneAndUpdate)\(|settleExternalTransaction|ledgerService/);
   const scheduler = fs.readFileSync(path.join(__dirname, "../../src/services/reconciliation/reconciliationScheduler.js"), "utf8");
   assert.match(scheduler, /monerails = await reconcileAgainstMonerails\(\{ sinceHours \}\);/);
-  assert.match(scheduler, /mergeReports\(internal, provider, walletLedger, monerails\)/);
+  assert.match(scheduler, /mergeReports\(internal, provider, walletLedger, monerails, globalLedger\)/);
 });

@@ -122,7 +122,7 @@ const {
 const { createMetrics } = require("./services/metrics");
 const { registerRedisMetrics } = require("./services/redisMetrics");
 const { registerMongoPoolMetrics } = require("./services/mongoPoolMetrics");
-const { registerWorkerMetrics } = require("./services/workerMetrics");
+const { registerWorkerMetrics, declareWorker, WORKERS } = require("./services/workerMetrics");
 const {
   createTxMetrics,
   setTxMetrics,
@@ -1095,6 +1095,8 @@ function startReferralWorker() {
 function startAutoCancelWorker() {
   if (process.env.TX_AUTO_CANCEL_WORKER === "false") {
     logger.warn("⏱️ Auto-cancel TX worker désactivé par TX_AUTO_CANCEL_WORKER=false");
+    // Déclaré éteint : sans cela il se lirait « jamais démarré », qui alerte.
+    declareWorker(WORKERS.TX_AUTO_CANCEL, { enabled: false, logger });
     return null;
   }
 

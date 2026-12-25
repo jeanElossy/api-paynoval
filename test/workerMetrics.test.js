@@ -343,7 +343,7 @@ function fauxMetrics() {
  * Ce test verrouille les noms — les renommer casserait toutes les alertes déjà
  * posées, en silence.
  */
-test("les huit jauges attendues sont enregistrées, étiquetées par worker", async () => {
+test("les dix jauges attendues sont enregistrées, étiquetées par worker", async () => {
   const m = fauxMetrics();
 
   const { registered, workers } = registerWorkerMetrics(m, { logger: muet });
@@ -357,6 +357,8 @@ test("les huit jauges attendues sont enregistrées, étiquetées par worker", as
     "worker_last_run_duration_seconds",
     "worker_runs",
     "worker_failures",
+    "worker_consecutive_failures",
+    "worker_max_age_seconds",
     "worker_last_run_success",
     "worker_enabled",
     "worker_running",
@@ -517,4 +519,59 @@ test("la page /metrics rend réellement l'âge des quatre workers", async () => 
 
   assert.match(page, /^worker_enabled\{worker="reconciliation"\} -1$/m);
   assert.match(page, /^worker_runs\{worker="tx-auto-cancel"\} 1$/m);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Seuil propre à chaque boucle, échecs de suite                              */
+/* -------------------------------------------------------------------------- */
+
+test("chaque boucle a son seuil : trois tours, quinze minutes au moins", () => {
+  resetWorkerRegistry();
+  const heure = declareWorker(WORKERS.REGULATORY_EFTR, { logger: muet, periodMs: 3_600_000 });
+  const court = declareWorker(WORKERS.REFERRAL_OUTBOX, { logger: muet, periodMs: 5_000 });
+  const inconnu = declareWorker(WORKERS.TX_AUTO_CANCEL, { logger: muet });
+
+  // Une boucle horaire ne doit PAS être jugée arrêtée au bout d'une heure.
+  assert.equal(heure.snapshot().maxAgeSeconds, 10_800);
+  assert.equal(court.snapshot().maxAgeSeconds, 900);
+  assert.equal(inconnu.snapshot().maxAgeSeconds, -1);
+});
+
+test("échecs de suite : ils montent, et le premier succès les efface", async () => {
+  resetWorkerRegistry();
+  const w = declareWorker(WORKERS.SETTLEMENT_REPLAY, { logger: muet });
+  const rate = async () => {
+    throw new Error("base");
+  };
+  await assert.rejects(w.record(rate));
+  await assert.rejects(w.record(rate));
+  assert.equal(w.snapshot().failureStreak, 2);
+  await w.record(async () => ({ ran: true }));
+  assert.equal(w.snapshot().failureStreak, 0);
+  assert.equal(w.snapshot().failures, 2);
+});
+
+test("un échec RENDU par le verrou (il ne lève pas) compte comme un échec", async () => {
+  resetWorkerRegistry();
+  const w = declareWorker(WORKERS.MONERAILS_SYNC, { logger: muet });
+  const rendu = await w.record(async () => ({ ran: true, error: new Error("tour raté") }));
+  assert.equal(rendu.ran, true, "le résultat est rendu tel quel");
+  assert.equal(w.snapshot().lastSuccess, 0);
+  assert.equal(w.snapshot().failureStreak, 1);
+});
+
+test("chaque boucle transmet son intervalle au démarrage", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const racine = path.join(__dirname, "../src");
+  const sources = fs
+    .readdirSync(racine, { recursive: true })
+    .filter((f) => f.endsWith(".js") && !f.endsWith("workerMetrics.js"))
+    .map((f) => fs.readFileSync(path.join(racine, f), "utf8"))
+    .join("\n");
+  const actifs = [...sources.matchAll(/declareWorker\(WORKERS\.([A-Z_]+), \{([^}]*)\}\)/g)].filter(
+    ([, , options]) => !options.includes("enabled: false")
+  );
+  assert.equal(actifs.length, KNOWN_WORKERS.length);
+  for (const [, nom, options] of actifs) assert.match(options, /periodMs/, `${nom} sans intervalle`);
 });

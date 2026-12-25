@@ -180,6 +180,23 @@ function nowMs() {
   return Date.now();
 }
 
+/** Plancher : une boucle de cinq secondes ne doit pas alerter à la seizième. */
+const MIN_MAX_AGE_SECONDS = 15 * 60;
+
+/**
+ * Âge à partir duquel la boucle est considérée arrêtée : TROIS tours manqués.
+ *
+ * Le collecteur appliquait une heure à toutes. La détection CANAFE tourne toutes
+ * les heures : son âge frôlait le seuil à chaque tour, d'où une fausse alerte
+ * critique possible ; une boucle de cinq minutes arrêtée attendait une heure.
+ */
+function maxAgeFor(periodMs) {
+  const period = Number(periodMs);
+  return Number.isFinite(period) && period > 0
+    ? Math.max(MIN_MAX_AGE_SECONDS, (3 * period) / 1000)
+    : UNKNOWN;
+}
+
 /** Poignée inerte, rendue quand le nom est refusé. Le worker continue. */
 const INERT = Object.freeze({
   name: null,
@@ -205,11 +222,12 @@ const INERT = Object.freeze({
  * @param {string}   name             une valeur de `WORKERS`, jamais autre chose
  * @param {object}   [opts]
  * @param {boolean}  [opts.enabled]   `false` = éteint par configuration
+ * @param {number}   [opts.periodMs]  intervalle entre deux tours (voir `maxAgeFor`)
  * @param {object}   [opts.logger]
  * @param {Function} [opts.now]       injection de test
  * @returns {{name: (string|null), enabled: boolean, record: Function, begin: Function, snapshot: Function}}
  */
-function declareWorker(name, { enabled = true, logger = console, now = nowMs } = {}) {
+function declareWorker(name, { enabled = true, periodMs, logger = console, now = nowMs } = {}) {
   if (!KNOWN_WORKERS.includes(name)) {
     /**
      * Refusé, pas publié : une étiquette à valeur libre ferait une série par
@@ -233,6 +251,7 @@ function declareWorker(name, { enabled = true, logger = console, now = nowMs } =
     name,
     runs: 0,
     failures: 0,
+    failureStreak: 0,
     lastRunAt: 0,
     lastDurationMs: UNKNOWN,
     lastSuccess: UNKNOWN,
@@ -240,6 +259,7 @@ function declareWorker(name, { enabled = true, logger = console, now = nowMs } =
   };
 
   entry.enabled = enabled === true;
+  entry.maxAgeSeconds = maxAgeFor(periodMs);
   /**
    * Point de départ de l'âge tant qu'aucun passage n'a eu lieu. Remis à jour à
    * chaque déclaration : un worker relancé après un arrêt repart de son
@@ -259,6 +279,7 @@ function makeHandle(entry, { now = nowMs } = {}) {
       entry.running = Math.max(0, entry.running - 1);
       entry.runs += 1;
       if (!ok) entry.failures += 1;
+      entry.failureStreak = ok ? 0 : entry.failureStreak + 1;
 
       const ended = now();
 
@@ -316,7 +337,10 @@ function makeHandle(entry, { now = nowMs } = {}) {
 
       try {
         const value = await fn();
-        passe.success();
+        // `withCronLock` ne lève pas : il REND l'erreur (`{ ran, error }`). Comptés
+        // comme réussis jusqu'au 2026-12-25, ces tours ratés restaient invisibles.
+        if (value?.error) passe.failure();
+        else passe.success();
         return value;
       } catch (err) {
         passe.failure();
@@ -345,6 +369,8 @@ function describe(entry, now = nowMs()) {
       lastSuccess: UNKNOWN,
       runs: 0,
       failures: 0,
+      failureStreak: 0,
+      maxAgeSeconds: UNKNOWN,
       running: 0,
     };
   }
@@ -361,6 +387,8 @@ function describe(entry, now = nowMs()) {
       lastSuccess: entry.lastSuccess,
       runs: entry.runs,
       failures: entry.failures,
+      failureStreak: 0,
+      maxAgeSeconds: UNKNOWN,
       running: entry.running > 0 ? 1 : 0,
     };
   }
@@ -380,6 +408,8 @@ function describe(entry, now = nowMs()) {
     lastSuccess: entry.lastSuccess,
     runs: entry.runs,
     failures: entry.failures,
+    failureStreak: entry.failureStreak,
+    maxAgeSeconds: entry.maxAgeSeconds,
     running: entry.running > 0 ? 1 : 0,
   };
 }
@@ -488,6 +518,20 @@ function registerWorkerMetrics(metrics, { snapshots = snapshotAll, logger = cons
       "Un worker qui échoue à chaque tour garde un âge frais : c'est ici qu'il " +
       "se voit, pas dans l'âge.",
     (s) => s.failures
+  );
+
+  gauge(
+    "worker_consecutive_failures",
+    "Échecs de suite, 0 dès le premier succès. C'est la série qui alerte sur une " +
+      "boucle vivante qui échoue à chaque tour.",
+    (s) => s.failureStreak
+  );
+
+  gauge(
+    "worker_max_age_seconds",
+    "Âge au-delà duquel cette boucle est considérée arrêtée (trois tours " +
+      "manqués, 15 min au moins). -1 si inconnu.",
+    (s) => s.maxAgeSeconds
   );
 
   gauge(

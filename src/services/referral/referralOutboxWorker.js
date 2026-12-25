@@ -135,7 +135,9 @@ function startReferralOutboxWorker({
     return { workerId: workerId || "", async tick() {}, stop() {} };
   }
 
-  const metrics = declareWorker(WORKERS.REFERRAL_OUTBOX, { logger });
+  const period = Math.max(1000, Number(intervalMs));
+  const reapPeriod = Math.max(10_000, Number(reapIntervalMs));
+  const metrics = declareWorker(WORKERS.REFERRAL_OUTBOX, { periodMs: period, logger });
 
   /**
    * ⚠️ SECONDE BOUCLE, SECONDE DÉCLARATION.
@@ -149,7 +151,7 @@ function startReferralOutboxWorker({
    * Ce qui se déclare n'est pas « un worker », c'est **chaque boucle dont
    * l'arrêt a une conséquence**.
    */
-  const reaperMetrics = declareWorker(WORKERS.REFERRAL_LOCK_REAPER, { logger });
+  const reaperMetrics = declareWorker(WORKERS.REFERRAL_LOCK_REAPER, { periodMs: reapPeriod, logger });
 
   const wid = workerId || buildWorkerId();
 
@@ -216,11 +218,8 @@ function startReferralOutboxWorker({
 
   tick();
 
-  const timer = setInterval(tick, Math.max(1000, Number(intervalMs)));
-  const reaper = setInterval(
-    reapTick,
-    Math.max(10_000, Number(reapIntervalMs))
-  );
+  const timer = setInterval(tick, period);
+  const reaper = setInterval(reapTick, reapPeriod);
 
   if (typeof timer.unref === "function") timer.unref();
   if (typeof reaper.unref === "function") reaper.unref();
