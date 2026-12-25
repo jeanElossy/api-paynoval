@@ -23,6 +23,14 @@ test("e-mail, téléphone E.164, carte (Luhn) masqués", () => {
   assert.equal(redactLogString("4111 1111 1111 1111"), "[card]");
 });
 
+test("le jeton d'un lien est masqué où qu'il apparaisse, une route ordinaire reste lisible", () => {
+  for (const path of ["auth/verify-email", "auth/verify-phone", "auth/reset-password", "demo-invitations/signup", "sandbox/3ds"]) {
+    const out = redactLogString(`"GET /api/v1/${path}/JETON123456?x=1 HTTP/1.1" 200`);
+    assert.equal(out, `"GET /api/v1/${path}/[jeton]?x=1 HTTP/1.1" 200`);
+  }
+  assert.equal(redactLogString("POST /api/v1/auth/reset-password 200"), "POST /api/v1/auth/reset-password 200");
+});
+
 test("identifiants, montants, horodatages restent lisibles", () => {
   for (const s of ["tx 6520ab0000000000000000ff", "1500000 XOF", "ts=1700000000000", "2026-10-08T12:00:00.000Z"]) {
     assert.equal(redactLogString(s), s);
@@ -75,9 +83,12 @@ test("l'AML et l'éligibilité ne journalisent plus d'e-mail", () => {
   assert.doesNotMatch(elig, /logger[\s\S]{0,400}?email:\s*(cleanEmail\(|req\.user\?\.email|getRequesterEmail)/);
 });
 
-test("copie conforme du module du backend principal", () => {
-  const backend = path.join(__dirname, "..", "..", "paynoval-backend", "utils", "logRedaction.js");
-  if (!fs.existsSync(backend)) return; // dépôts séparés : vérifié quand les deux sont présents
-  const strip = (s) => s.split("\n").slice(30).join("\n");
-  assert.equal(strip(fs.readFileSync(backend, "utf8")), strip(fs.readFileSync(path.join(__dirname, "..", "src", "utils", "logRedaction.js"), "utf8")));
+test("copie conforme des modules du backend principal et de la passerelle", () => {
+  const code = (file) => fs.readFileSync(file, "utf8").split("const REDACTED")[1];
+  const mine = code(path.join(__dirname, "..", "src", "utils", "logRedaction.js"));
+  for (const other of ["paynoval-backend/utils/logRedaction.js", "api-gateway/api-gateway/src/utils/logRedaction.js"]) {
+    const file = path.join(__dirname, "..", "..", other);
+    if (!fs.existsSync(file)) continue; // dépôts séparés : vérifié quand ils sont présents
+    assert.equal(code(file), mine, other);
+  }
 });

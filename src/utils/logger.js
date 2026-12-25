@@ -24,4 +24,6 @@ const logger = createLogger({
   ],
 });
 
+require('../services/telemetry').connectLogger(logger);
+
 module.exports = logger;

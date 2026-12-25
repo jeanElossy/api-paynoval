@@ -94,6 +94,7 @@ function transactionIdFor(reference) {
       if (ecart === null || D.isZero(ecart)) continue;
 
       plan.push({
+        mode: wallet.mode || "live",
         systemType: rapport.systemType,
         userId: rapport.userId,
         currency: ligne.currency,
@@ -150,6 +151,7 @@ function transactionIdFor(reference) {
     });
 
     await ledger.postDoubleEntry({
+      mode: p.mode,
       transactionId: transactionIdFor(reference),
       reference,
       entryType: "OPENING_BALANCE",

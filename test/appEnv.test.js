@@ -163,6 +163,14 @@ const REPLICATED = Object.freeze([
     ],
   },
   {
+    name: "telemetry.js",
+    copies: [
+      "api-paynoval/src/services/telemetry.js",
+      "paynoval-backend/services/telemetry.js",
+      "api-gateway/api-gateway/src/services/telemetry.js",
+    ],
+  },
+  {
     name: "readiness.js",
     copies: [
       "api-paynoval/src/services/readiness.js",

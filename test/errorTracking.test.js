@@ -141,6 +141,7 @@ test("D1 — un SDK v8+ est initialisé et le gestionnaire d'erreurs est réelle
     false,
     "aucune donnée de personne par défaut — le premier des deux verrous"
   );
+  assert.equal(sdk.calls.init[0].traceLifecycle, "static", "sinon Sentry 11 ignore `beforeSendTransaction`, donc notre masquage");
 
   assert.equal(tracking.setupExpressErrorHandler({}), true);
   assert.equal(sdk.calls.setupExpressErrorHandler, 1);

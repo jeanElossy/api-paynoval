@@ -158,6 +158,8 @@ router.get("/internal/admin/aml/logs", staffOnly(), listAmlLogs);
 
 /* Read models and decisions for the console; the backend applies the roles. */
 router.get("/internal/admin/reconciliation/latest", verifyInternalToken, riskAdmin.latestReconciliation);
+router.post("/internal/admin/reconciliation/run", verifyInternalToken, riskAdmin.rerunReconciliation);
+router.post("/internal/admin/reserves/:transactionId/release", verifyInternalToken, riskAdmin.releaseReserve);
 router.get("/internal/admin/accounts/:userId/closure-check", verifyInternalToken, riskAdmin.accountClosureCheck);
 router.get("/internal/admin/review-cases", verifyInternalToken, riskAdmin.listReviewCases);
 router.post("/internal/admin/review-cases/:transactionId/decide", verifyInternalToken, riskAdmin.decideReviewCase);

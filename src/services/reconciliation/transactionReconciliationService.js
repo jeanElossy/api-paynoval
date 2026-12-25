@@ -38,6 +38,7 @@ const { getTxConn } = require("../../config/db");
 const { computeTrialBalance } = require("../ledger/doubleEntry");
 const { liveOnlyFilter } = require("../../utils/accountMode");
 const { AUTO_CANCELLABLE_STATUSES, getAutoCancelAfterDays } = require("../transactions/shared/autoCancelPolicy");
+const { resolveGrossSource, resolveSourceCurrency } = require("../transactions/shared/outboundFailureFunds");
 
 let logger = console;
 try {
@@ -568,7 +569,7 @@ async function checkStuckReservations({ limit }) {
    * Signalement seulement : la réconciliation ne corrige rien.
    */
   const stuck = await Transaction.find(stuckReservationQuery())
-    .select("_id reference status flow fundsReservedAt amount currency")
+    .select("_id reference status flow fundsReservedAt amount amountSource currency currencySource senderCurrencySymbol money")
     .limit(limit)
     .lean();
 
@@ -580,8 +581,8 @@ async function checkStuckReservations({ limit }) {
       status: tx.status,
       flow: tx.flow || null,
       reservedAt: tx.fundsReservedAt,
-      amount: decimalToNumber(tx.amount),
-      currency: tx.currency || null,
+      amount: resolveGrossSource(tx),
+      currency: resolveSourceCurrency(tx) || tx.currency || null,
       detail:
         tx.status === "failed" || tx.status === "cancelled"
           ? `transaction ${tx.status === "failed" ? "échouée" : "annulée"} dont la réserve n'a JAMAIS été libérée : fonds bloqués`

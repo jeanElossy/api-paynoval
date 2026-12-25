@@ -108,6 +108,8 @@ if (enableFileLogs) {
   );
 }
 
+require("./services/telemetry").connectLogger(logger);
+
 // Pour morgan: app.use(morgan('combined', { stream: logger.stream }))
 logger.stream = {
   write: (message) => logger.info(message.trim()),

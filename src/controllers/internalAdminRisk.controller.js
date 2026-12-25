@@ -57,6 +57,74 @@ exports.latestReconciliation = async (_req, res) => {
   }
 };
 
+/** Un contrôle lit toute la base : une relance par minute au plus, quel que soit le nombre de clics. */
+const RERUN_COOLDOWN_MS = 60 * 1000;
+/** Au-delà, on répond « en cours » : la page relira le résultat. */
+const RERUN_WAIT_MS = 10 * 1000;
+
+/**
+ * Relance le contrôle comptable sans attendre le passage quotidien. Il ne
+ * corrige rien : il relit, sous le même verrou que la boucle planifiée.
+ */
+exports.rerunReconciliation = async (_req, res) => {
+  const { runReconciliationOnce, readScheduleState } = require("../services/reconciliation/reconciliationScheduler");
+
+  try {
+    const { lastAttemptAt } = await readScheduleState();
+    if (lastAttemptAt && Date.now() - new Date(lastAttemptAt).getTime() < RERUN_COOLDOWN_MS) {
+      return res.status(429).json({ success: false, code: "RECONCILIATION_TOO_SOON", error: "Un contrôle vient de passer. Réessayez dans une minute." });
+    }
+
+    const run = runReconciliationOnce().catch((error) => ({ ran: true, error }));
+    const outcome = await Promise.race([run, new Promise((resolve) => setTimeout(resolve, RERUN_WAIT_MS, null).unref())]);
+
+    if (!outcome) return res.status(202).json({ success: true, data: { state: "running" } });
+    if (outcome.error) throw outcome.error;
+    if (!outcome.ran) return res.status(202).json({ success: true, data: { state: "running" } });
+    return res.json({ success: true, data: { state: "done" } });
+  } catch (err) {
+    logger.error("[RECONCILE] relance demandée, échec", { message: err?.message || String(err) });
+    return res.status(503).json({ success: false, code: "RECONCILIATION_UNAVAILABLE", error: "Le contrôle n'a pas pu être relancé." });
+  }
+};
+
+/**
+ * Rend au client l'argent resté réservé derrière une transaction close. Le
+ * serveur rejuge tout (`stuckReserveRepair`) : un clic ne vaut pas preuve.
+ */
+exports.releaseReserve = async (req, res) => {
+  const { transactionId } = req.params;
+  const actor = String(req.body?.operatorId || "");
+
+  if (!mongoose.isValidObjectId(transactionId) || !mongoose.isValidObjectId(actor)) {
+    return res.status(400).json({ success: false, code: "INVALID_REQUEST", error: "Demande invalide." });
+  }
+
+  try {
+    const { auditRelease, releaseStuckReserve } = require("../services/transactions/stuckReserveRepair");
+    const outcome = await releaseStuckReserve(transactionId, { actor });
+
+    if (!outcome.released) {
+      return res.status(409).json({ success: false, code: "RESERVE_NOT_RELEASABLE", error: `Rien n'a été rendu : ${outcome.reason}.` });
+    }
+
+    // L'argent est rendu : une trace perdue se signale, elle n'annule pas la réponse.
+    const audit = await auditRelease(outcome, { actor, source: "back-office" });
+    if (!audit.ok) logger.error("[reserve] argent rendu, trace d'audit NON écrite", { transactionId, message: audit.error });
+
+    const { amount, currency, reference } = outcome;
+    return res.json({ success: true, data: { transactionId, reference, amount, currency } });
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    logger.error("[reserve] argent NON rendu", { transactionId, message: err?.message || String(err) });
+    return res.status(status).json({
+      success: false,
+      code: err?.code || null,
+      error: status >= 500 ? "Rien n'a été rendu. Réessayez." : err.message,
+    });
+  }
+};
+
 exports.listReviewCases = async (req, res) => {
   const filter = { mode: "live" };
   if (req.query.status) filter.status = String(req.query.status);

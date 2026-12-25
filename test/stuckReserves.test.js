@@ -67,36 +67,41 @@ test("argent rendu, capturé, ou opération terminée ⇒ rien à signaler", () 
   assert.equal(stuck({ status: "completed" }), false);
 });
 
-const closed = (fields) => ({ status: "cancelled", fundsReserved: true, ...fields });
+const closed = (fields) => ({ status: "cancelled", fundsReserved: true, amount: 4000, ...fields });
+
+/** Écritures en partie double d'un type donné, comme au grand livre. */
+const legs = (entryType, amount = 4000) => ["DEBIT", "CREDIT"].map((direction) => ({ entryType, direction, amount }));
+const RESERVED = legs("RESERVE");
 
 test("fermée sans être partie chez le prestataire, réservation seule au grand livre ⇒ à rendre", () => {
   for (const status of ["failed", "cancelled"]) {
-    assert.equal(decideStuckReserve(closed({ status }), ["RESERVE"]).action, "release", status);
+    assert.equal(decideStuckReserve(closed({ status }), RESERVED).action, "release", status);
   }
 });
 
 test("refus écrit du prestataire ⇒ à rendre", () => {
   const metadata = { execution: { submittedAt: "2026-12-01", providerResponse: { ok: false } } };
-  assert.equal(decideStuckReserve(closed({ status: "failed", metadata }), ["RESERVE"]).action, "release");
+  assert.equal(decideStuckReserve(closed({ status: "failed", metadata }), RESERVED).action, "release");
 });
 
 test("le moindre doute ⇒ à examiner, jamais rendu", () => {
   const doubts = {
-    "statut ouvert": [closed({ status: "pending" }), ["RESERVE"]],
-    "en cours chez le prestataire": [closed({ status: "processing" }), ["RESERVE"]],
-    "parti, sans réponse écrite": [closed({ metadata: { execution: { submittedAt: "2026-12-01" } } }), ["RESERVE"]],
-    "envoi en vol": [closed({ metadata: { execution: { inFlight: true } } }), ["RESERVE"]],
-    "référence prestataire": [closed({ providerReference: "abc" }), ["RESERVE"]],
+    "statut ouvert": [closed({ status: "pending" }), RESERVED],
+    "en cours chez le prestataire": [closed({ status: "processing" }), RESERVED],
+    "parti, sans réponse écrite": [closed({ metadata: { execution: { submittedAt: "2026-12-01" } } }), RESERVED],
+    "envoi en vol": [closed({ metadata: { execution: { inFlight: true } } }), RESERVED],
+    "référence prestataire": [closed({ providerReference: "abc" }), RESERVED],
     "accepté par le prestataire": [
       closed({ metadata: { execution: { submittedAt: "x", providerResponse: { ok: true } } } }),
-      ["RESERVE"],
+      RESERVED,
     ],
-    "déjà rendue au grand livre": [closed(), ["RESERVE", "RESERVE_RELEASE"]],
-    "déjà capturée au grand livre": [closed(), ["RESERVE", "RESERVE_CAPTURE"]],
+    "déjà rendue au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_RELEASE")]],
+    "déjà capturée au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_CAPTURE")]],
     "réservation introuvable": [closed(), []],
-    "fonds capturés": [closed({ fundsCaptured: true }), ["RESERVE"]],
-    "bénéficiaire crédité": [closed({ beneficiaryCredited: true }), ["RESERVE"]],
-    "réserve déjà rendue": [closed({ reserveReleased: true }), ["RESERVE"]],
+    "montant différent au grand livre": [closed(), legs("RESERVE", 3500)],
+    "fonds capturés": [closed({ fundsCaptured: true }), RESERVED],
+    "bénéficiaire crédité": [closed({ beneficiaryCredited: true }), RESERVED],
+    "réserve déjà rendue": [closed({ reserveReleased: true }), RESERVED],
     "transaction vide": [{}, []],
   };
   for (const [name, [tx, entries]] of Object.entries(doubts)) {

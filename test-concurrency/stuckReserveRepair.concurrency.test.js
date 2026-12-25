@@ -35,6 +35,9 @@ before(async () => {
 
 after(async () => {
   await Transaction.collection.deleteMany({ _id: { $in: txIds } });
+  const e = await H.ouvrir();
+  await e.usersConn.collection("users").deleteMany({ _id: { $in: users } });
+  await e.txConn.collection("domain_events").deleteMany({ aggregateId: { $in: txIds.map(String) } });
   await H.nettoyer({ userIds: users, transactionIds: txIds });
   await H.fermer();
 });
@@ -69,6 +72,8 @@ async function blocked({ amount = 4000, status = "cancelled", metadata = null } 
   };
   users.push(sender);
   txIds.push(credit._id, tx._id);
+  // Sans compte client, personne à prévenir : la notification ne partirait pas.
+  await (await H.ouvrir()).usersConn.collection("users").insertOne({ _id: sender, fullName: "Client Essai", mode: MODE });
 
   await ledgerService.creditReceiverFunds({ transaction: credit, receiverId: sender, amount: 10000, currency: DEVISE });
   await ledgerService.reserveSenderFunds({ transaction: tx, senderId: sender, amount, currency: DEVISE });
@@ -105,6 +110,12 @@ test("dix lancements simultanés ⇒ l'argent est rendu UNE fois, comptes d'acco
   assert.equal(saved.status, "cancelled");
   assert.equal(saved.metadata.reserveRepair.amount, 4000);
 
+  // Le client avait reçu l'annulation sans son argent : il est prévenu, une fois.
+  const notices = await e.txConn.collection("domain_events").find({ aggregateId: String(tx._id) }).toArray();
+  assert.equal(notices.length, 1, JSON.stringify(notices.map((n) => n.name)));
+  assert.match(JSON.stringify(notices[0].payload), /refunded/);
+  assert.match(JSON.stringify(notices[0].payload), new RegExp(String(sender)));
+
   assert.equal((await repair.planStuckReserves()).some((p) => String(p.tx._id) === String(tx._id)), false);
 });
 
@@ -124,4 +135,30 @@ test("un envoi en attente dans ses 7 jours n'est même pas retenu", async () => 
     { $set: { autoCancelAt: new Date(Date.now() + 24 * 3600 * 1000) } }
   );
   assert.equal((await repair.planStuckReserves()).some((p) => String(p.tx._id) === String(tx._id)), false);
+});
+
+test("un envoi arrivé à échéance rend l'argent AVANT d'être annulé", async () => {
+  const autoCancel = require("../src/services/transactionAutoCancelService");
+
+  for (const flow of ["PAYNOVAL_INTERNAL_TRANSFER", "PAYNOVAL_TO_MOBILEMONEY_PAYOUT"]) {
+    const { tx, sender } = await blocked({ status: "pending" });
+    await Transaction.collection.updateOne({ _id: tx._id }, { $set: { flow, autoCancelAt: new Date(Date.now() - 1000) } });
+
+    await autoCancel.cancelExpiredTransactionNow({ transactionId: tx._id });
+
+    const saved = await Transaction.findById(tx._id).lean();
+    assert.equal(saved.status, "cancelled", flow);
+    assert.equal(saved.reserveReleased, true, flow);
+    assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 }, flow);
+  }
+});
+
+test("le modèle refuse d'enregistrer une annulation qui garde l'argent", async () => {
+  const { tx, sender } = await blocked({ status: "pending" });
+  const doc = await Transaction.findById(tx._id);
+  doc.status = "cancelled";
+
+  await assert.rejects(doc.save(), { code: "FUNDS_STILL_HELD" });
+  assert.equal((await Transaction.findById(tx._id).lean()).status, "pending");
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
 });
