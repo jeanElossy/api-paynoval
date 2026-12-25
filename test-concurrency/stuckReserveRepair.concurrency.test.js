@@ -207,7 +207,7 @@ test("un transfert mobile money annulé avant son départ est rendu, sans destin
 /** Un envoi mobile money remis à Monerails, puis annulé sans réponse. */
 const sentOut = () =>
   blocked({
-    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, provider: "monerails" } } },
+    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, uncertain: false } } },
     fields: { flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT", provider: "mobilemoney", receiver: null },
   });
 
@@ -233,4 +233,72 @@ test("l'envoi change pendant la question ⇒ la réponse ne vaut plus, rien n'es
   };
   assert.deepEqual((await repair.releaseStuckReserve(tx._id, { ask })).released, false);
   assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+});
+
+/* Les trois envois réellement bloqués (2026-12-25), tels que l'ancien code les écrivait. */
+
+const DECEMBER_15 = new Date("2026-12-15T16:15:02Z");
+const external = (createdAt, fields = {}) => {
+  const reference = `PNV-EXT-${new mongoose.Types.ObjectId()}`;
+  return { flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT", provider: "wave", receiver: null, reference, providerReference: reference, createdAt, ...fields };
+};
+const neverAsked = async () => assert.fail("la preuve est chez nous : le prestataire n'a pas à être interrogé");
+
+test("destinataire jamais d'accord ⇒ rendu sur la preuve de la réclamation, sans interroger personne", async () => {
+  const { tx, sender } = await blocked({ fields: external(DECEMBER_15) });
+  const e = await H.ouvrir();
+  const claims = require("../src/models/TransferClaim")(e.txConn);
+  const { createClaim } = require("../src/services/transferClaims/claimService");
+  await createClaim({ tx: { ...tx, autoCancelAt: new Date("2026-12-22T16:15:02Z") }, recipientPhoneE164: "+2250700000001" });
+
+  const row = { type: "STUCK_RESERVATION", transactionId: String(tx._id) };
+  assert.deepEqual((await repair.withLiveRepair([row]))[0].repair, { action: "release", code: "READY" });
+  const out = await repair.releaseStuckReserve(tx._id, { ask: neverAsked });
+  await claims.collection.deleteMany({ transaction: tx._id });
+
+  assert.equal(out.released, true);
+  assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
+  assert.match((await Transaction.findById(tx._id).lean()).metadata.reserveRepair.proof, /jamais accepté/);
+});
+
+test("de novembre, avant tout prestataire réel ⇒ rendu", async () => {
+  const { tx } = await blocked({ fields: external(new Date("2026-11-25T01:03:04Z")) });
+  assert.equal((await repair.releaseStuckReserve(tx._id, { ask: neverAsked })).released, true);
+});
+
+test("envoi passé par le VRAI code d'envoi, réponse perdue ⇒ Monerails est interrogé et décide", async (t) => {
+  const axios = require("axios");
+  const saved = { request: axios.request, key: process.env.MONERAILS_API_KEY };
+  t.after(() => {
+    axios.request = saved.request;
+    if (saved.key === undefined) delete process.env.MONERAILS_API_KEY;
+    else process.env.MONERAILS_API_KEY = saved.key;
+  });
+  process.env.MONERAILS_API_KEY = "mr_test_essaiessaiessai";
+  const sent = [];
+  let orders = [];
+  axios.request = async ({ method, url, params }) => {
+    sent.push(`${method} ${new URL(url).pathname}`);
+    if (method === "POST") throw Object.assign(new Error("délai"), { code: "ECONNABORTED" });
+    assert.ok(Object.values(params).includes(reference), "la question porte sur notre référence");
+    return { status: 200, headers: {}, data: { object: "list", livemode: false, data: orders } };
+  };
+
+  const fields = external(DECEMBER_15, { providerReference: null, amountTarget: dec(4000), currencyTarget: DEVISE, country: "CI" });
+  const { reference } = fields;
+  const metadata = { externalRecipient: { phoneNumber: "+2250700000001", operator: "wave", recipientName: "Awa Test" } };
+  const { tx, sender } = await blocked({ status: "pending", fields, metadata });
+  await require("../src/services/transactions/handlers/submitExternalExecution").submitExternalExecution({ req: {}, transactionId: tx._id });
+  assert.deepEqual(sent, ["POST /v1/payouts"]);
+  // Fermée ensuite sans rendre l'argent, comme le faisaient les anciens chemins.
+  const longAgo = "2026-12-15T16:15:02.000Z";
+  await Transaction.collection.updateOne({ _id: tx._id }, { $set: { status: "cancelled", "metadata.execution.submittedAt": longAgo, "metadata.execution.startedAt": longAgo } });
+
+  orders = [{ id: "po_1", object: "payout", status: "succeeded", livemode: false, amount: 4000, currency: "XOF", client_reference: reference }];
+  assert.equal((await repair.releaseStuckReserve(tx._id)).code, "PROVIDER_PAID");
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+
+  orders = [];
+  assert.equal((await repair.releaseStuckReserve(tx._id)).released, true);
+  assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
 });

@@ -23,7 +23,7 @@ const { releaseHeldReserve } = require("./shared/heldReserve");
 const { notifyTransactionEvent } = require("./transactionNotificationService");
 const { resolveGrossSource, resolveSourceCurrency } = require("./shared/outboundFailureFunds");
 const { stuckReservationQuery } = require("../reconciliation/transactionReconciliationService");
-const { canAskProvider, readProviderVerdict, submissionOf, wasSimulated } = require("./providerVerdict");
+const { beforeAnyProvider, canAskProvider, hasSubmissionTrace, readProviderVerdict, submissionOf, wasSimulated } = require("./providerVerdict");
 
 const CLOSED = Object.freeze(["failed", "cancelled"]);
 
@@ -38,10 +38,11 @@ const DOUBTS = Object.freeze({
 
 /**
  * Ce qu'on peut faire de cette transaction. PURE. `entries` : ses écritures au
- * grand livre. `verdict` : la réponse du prestataire (`providerVerdict.js`), si on
+ * grand livre. `claimed` : le destinataire a-t-il accepté (`null` : aucun accord
+ * n'était demandé). `verdict` : la réponse du prestataire (`providerVerdict.js`), si on
  * la lui a demandée. `code` : pour l'écran.
  */
-function decideStuckReserve(tx = {}, entries = [], verdict = null) {
+function decideStuckReserve(tx = {}, { entries = [], claimed = null } = {}, verdict = null) {
   const entryTypes = entries.map((entry) => entry.entryType);
   const review = (code, reason) => ({ action: "review", code, reason });
 
@@ -56,19 +57,46 @@ function decideStuckReserve(tx = {}, entries = [], verdict = null) {
   const reserved = entries.filter((entry) => entry.direction === "DEBIT").reduce((sum, entry) => sum + Number(entry.amount), 0);
   if (Math.abs(reserved - resolveGrossSource(tx)) > 0.005) return review("AMOUNT_MISMATCH", "le montant réservé au grand livre n'est pas celui de la transaction");
 
-  const execution = tx.metadata?.execution || {};
-  const reachedProvider = Boolean(execution.submittedAt || execution.inFlight || tx.providerReference);
   const release = (reason) => ({ action: "release", code: "READY", reason });
-  if (!reachedProvider || execution.providerResponse?.ok === false) return release("échec certain, argent jamais rendu");
+  if (tx.metadata?.execution?.providerResponse?.ok === false) return release("refus écrit du prestataire, argent jamais rendu");
   if (wasSimulated(tx)) return release("envoi simulé par PayNoval, aucun prestataire branché");
+  if (!hasSubmissionTrace(tx)) {
+    // Un transfert vers un tiers ne part qu'APRÈS l'accord du destinataire.
+    if (claimed === false) return release("le destinataire n'a jamais accepté : rien n'est parti");
+    if (beforeAnyProvider(tx)) return release("aucun prestataire réel n'était branché à cette date");
+    if (!canAskProvider(tx)) return release("jamais remise à un prestataire");
+  }
   if (NOT_PAID[verdict]) return release(NOT_PAID[verdict]);
   if (verdict) return review(`PROVIDER_${verdict}`, DOUBTS[verdict]);
   if (canAskProvider(tx)) return { action: "verify", code: "PROVIDER_TO_VERIFY", reason: "partie chez le prestataire : il sera interrogé avant de rendre l'argent" };
   return review("PROVIDER_UNCONFIRMED", "partie chez le prestataire sans refus écrit : vérifier chez lui d'abord");
 }
 
-const entriesOf = (transactionId, session = null) =>
-  runtime.LedgerEntry.find({ transactionId }).select("entryType direction amount").session(session).lean();
+const ClaimModel = () => require("../../models/TransferClaim")(runtime.txConn);
+
+/** L'accord est noté sur la transaction AVANT l'envoi, dans la même écriture que le statut. */
+const claimedOf = (tx, claims) => (claims.length ? Boolean(tx.claimedByRecipientAt || claims.some((claim) => claim.claimedAt)) : null);
+
+/** Ce que nos bases disent de ces transactions, une ligne par identifiant. */
+async function factsOf(txs, session = null) {
+  const ids = txs.map((tx) => tx._id);
+  const entries = await runtime.LedgerEntry.find({ transactionId: { $in: ids } }).select("transactionId entryType direction amount").session(session).lean();
+  const claims = await ClaimModel().find({ transaction: { $in: ids } }).select("transaction claimedAt").session(session).lean();
+  return new Map(
+    txs.map((tx) => {
+      const id = String(tx._id);
+      return [
+        id,
+        {
+          entries: entries.filter((entry) => String(entry.transactionId) === id),
+          claimed: claimedOf(tx, claims.filter((claim) => String(claim.transaction) === id)),
+        },
+      ];
+    })
+  );
+}
+
+const factsOfOne = async (tx, session = null) => (tx ? (await factsOf([tx], session)).get(String(tx._id)) : {});
 
 /** Lecture seule. `ask` : interroge aussi le prestataire pour les envois partis chez lui. */
 async function planStuckReserves({ limit = 500, ask = null } = {}) {
@@ -76,11 +104,12 @@ async function planStuckReserves({ limit = 500, ask = null } = {}) {
   // la trace du prestataire, et une opération douteuse passe pour « à rendre ».
   const stuck = await runtime.Transaction.find(stuckReservationQuery()).limit(limit).lean();
 
+  const facts = await factsOf(stuck);
   const plan = [];
   for (const tx of stuck) {
-    const entries = await entriesOf(tx._id);
-    const decision = decideStuckReserve(tx, entries);
-    plan.push({ tx, ...(ask && decision.action === "verify" ? decideStuckReserve(tx, entries, await ask(tx)) : decision) });
+    const known = facts.get(String(tx._id));
+    const decision = decideStuckReserve(tx, known);
+    plan.push({ tx, ...(ask && decision.action === "verify" ? decideStuckReserve(tx, known, await ask(tx)) : decision) });
   }
   return plan;
 }
@@ -93,23 +122,21 @@ async function withLiveRepair(anomalies = []) {
   const ids = anomalies.filter((row) => row.type === "STUCK_RESERVATION").map((row) => String(row.transactionId));
   if (!ids.length) return anomalies;
 
-  const [txs, entries] = await Promise.all([
-    runtime.Transaction.find({ _id: { $in: ids } }).lean(),
-    runtime.LedgerEntry.find({ transactionId: { $in: ids } }).select("transactionId entryType direction amount").lean(),
-  ]);
+  const txs = await runtime.Transaction.find({ _id: { $in: ids } }).lean();
+  const facts = await factsOf(txs);
   const byId = new Map(txs.map((tx) => [String(tx._id), tx]));
 
   return anomalies.map((row) => {
     const tx = byId.get(String(row.transactionId));
     if (row.type !== "STUCK_RESERVATION" || !tx) return row;
-    const { action, code } = decideStuckReserve(tx, entries.filter((entry) => String(entry.transactionId) === String(tx._id)));
+    const { action, code } = decideStuckReserve(tx, facts.get(String(tx._id)));
     return { ...row, status: tx.status, currency: resolveSourceCurrency(tx) || row.currency, repair: { action, code } };
   });
 }
 
 /** La question part AVANT la transaction Mongo : jamais d'appel réseau pendant qu'elle est ouverte. */
 async function askIfNeeded(tx, ask = readProviderVerdict) {
-  if (!tx || decideStuckReserve(tx, await entriesOf(tx._id)).action !== "verify") return null;
+  if (!tx || decideStuckReserve(tx, await factsOfOne(tx)).action !== "verify") return null;
   return { submission: submissionOf(tx), verdict: await ask(tx) };
 }
 
@@ -130,7 +157,7 @@ async function releaseStuckReserve(transactionId, { now = new Date(), actor = "s
     return await runtime.runInTransaction(session, async (active) => {
       const tx = await runtime.Transaction.findById(transactionId).session(active);
       const verdict = evidence?.submission === submissionOf(tx) ? evidence.verdict : null;
-      const decision = decideStuckReserve(tx || {}, tx ? await entriesOf(tx._id, active) : [], verdict);
+      const decision = decideStuckReserve(tx || {}, await factsOfOne(tx, active), verdict);
       if (decision.action !== "release") return { released: false, code: decision.code, reason: decision.reason };
 
       const outcome = await releaseHeldReserve({ tx, session: active, now });

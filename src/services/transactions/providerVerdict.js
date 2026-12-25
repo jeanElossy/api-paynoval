@@ -29,17 +29,43 @@ const SIMULATED_MESSAGES = new Set([
 
 const executionOf = (tx) => tx?.metadata?.execution || {};
 
-const wasSimulated = (tx) => SIMULATED_MESSAGES.has(executionOf(tx).providerResponse?.message);
+/** `mock` est écrit par l'exécuteur pour tout envoi simulé. */
+const wasSimulated = (tx) => {
+  const response = executionOf(tx).providerResponse;
+  return response?.mock === true || SIMULATED_MESSAGES.has(response?.message);
+};
 
-/** Seul le prestataire qui a REÇU l'ordre peut répondre : « introuvable » ailleurs ne prouve rien. */
-const canAskProvider = (tx) =>
-  tx?.mode === "live" &&
-  FLOW_KINDS[tx.flow] === "payout" &&
-  Boolean(tx.reference) &&
-  executionOf(tx).providerResponse?.provider === "monerails";
+/**
+ * Premier prestataire réel branché, Monerails (`f718470`). Avant cette date, PayNoval
+ * n'avait aucun contrat avec un opérateur : aucun ordre ne pouvait payer quelqu'un.
+ */
+const FIRST_PROVIDER_AT = Date.parse("2026-12-14T19:53:00Z");
+const beforeAnyProvider = (tx) => new Date(tx?.createdAt).getTime() < FIRST_PROVIDER_AT;
+
+/**
+ * Le numéro d'ordre donné PAR le prestataire. Jusqu'au 24 décembre 2026, Tx-Core
+ * recopiait dans ce champ la référence `PNV-EXT-…` fabriquée par l'app, dès la
+ * création : notre propre numéro ne prouve aucun envoi.
+ */
+const providerIdOf = (tx) => (tx?.providerReference && tx.providerReference !== tx.reference ? tx.providerReference : null);
+
+/** Trace d'un envoi. Son absence ne prouve rien avant le 24 décembre 2026 : elle n'était écrite qu'après la réponse. */
+const hasSubmissionTrace = (tx) => Boolean(executionOf(tx).submittedAt || executionOf(tx).inFlight || providerIdOf(tx));
+
+/**
+ * Seul le prestataire qui a REÇU l'ordre peut répondre : « introuvable » ailleurs ne
+ * prouve rien. `inFlight` et `uncertain` ne sont écrits que depuis Monerails (le nom
+ * du prestataire, lui, n'est jamais enregistré).
+ */
+const canAskProvider = (tx) => {
+  if (tx?.mode !== "live" || FLOW_KINDS[tx.flow] !== "payout" || !tx.reference) return false;
+  if (!hasSubmissionTrace(tx)) return !beforeAnyProvider(tx);
+  const { inFlight, providerResponse } = executionOf(tx);
+  return inFlight === true || typeof providerResponse?.uncertain === "boolean";
+};
 
 /** L'envoi sur lequel porte la réponse : elle ne vaut plus s'il a changé. */
-const submissionOf = (tx) => [tx?.reference, tx?.providerReference, executionOf(tx).submittedAt].map((part) => String(part || "")).join("|");
+const submissionOf = (tx) => [tx?.reference, tx?.providerReference, executionOf(tx).submittedAt, executionOf(tx).startedAt].map((part) => String(part || "")).join("|");
 
 /** Réponse du prestataire → verdict. PURE. */
 function verdictOf(tx, read, now) {
@@ -47,10 +73,11 @@ function verdictOf(tx, read, now) {
 
   if (!read.found) {
     // Nous avons un numéro d'ordre, il n'en trouve aucun : réponses contradictoires.
-    if (tx.providerReference) return "UNCLEAR";
+    if (providerIdOf(tx)) return "UNCLEAR";
     const { submittedAt, startedAt } = executionOf(tx);
-    const lastAttempt = Math.max(Date.parse(submittedAt), Date.parse(startedAt || submittedAt));
-    return now - lastAttempt >= TIMINGS.graceMs ? "NOT_SENT" : "PENDING";
+    const attempts = [submittedAt, startedAt, tx.claimedByRecipientAt, tx.createdAt].filter(Boolean);
+    const lastAttempt = Math.max(...attempts.map((at) => new Date(at).getTime()));
+    return Number.isFinite(lastAttempt) && now - lastAttempt >= TIMINGS.graceMs ? "NOT_SENT" : "PENDING";
   }
 
   const orders = read.multiple ? read.objects || [] : [read.object];
@@ -83,4 +110,4 @@ async function readProviderVerdict(tx, { retrieve, now = Date.now(), timeoutMs =
   }
 }
 
-module.exports = { canAskProvider, readProviderVerdict, submissionOf, verdictOf, wasSimulated };
+module.exports = { beforeAnyProvider, canAskProvider, hasSubmissionTrace, readProviderVerdict, submissionOf, verdictOf, wasSimulated };
