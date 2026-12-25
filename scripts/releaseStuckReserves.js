@@ -8,7 +8,8 @@
  *   node scripts/releaseStuckReserves.js                            # montre, n'écrit rien
  *   node scripts/releaseStuckReserves.js --apply --confirm=<base>   # rend l'argent
  *
- * Rejouable : une réserve déjà rendue n'est plus retenue.
+ * Rejouable : une réserve déjà rendue n'est plus retenue. Un envoi parti chez le
+ * prestataire lui est d'abord demandé (lecture seule chez lui aussi).
  */
 
 require("dotenv").config();
@@ -31,7 +32,9 @@ async function main() {
 
   const { auditRelease, planStuckReserves, releaseStuckReserve } = require("../src/services/transactions/stuckReserveRepair");
 
-  const plan = await planStuckReserves();
+  const { readProviderVerdict } = require("../src/services/transactions/providerVerdict");
+
+  const plan = await planStuckReserves({ ask: readProviderVerdict });
   const ready = plan.filter((step) => step.action === "release");
   console.log(`Base : ${base} (${APPLY ? "ÉCRITURE" : "lecture seule"})`);
   console.log(`${plan.length} réserve(s) bloquée(s), dont ${ready.length} à rendre.\n`);

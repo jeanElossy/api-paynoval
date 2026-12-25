@@ -173,6 +173,7 @@ test("l'état relu aujourd'hui, pas celui du dernier contrôle", async () => {
   ];
   const codes = async () => (await repair.withLiveRepair(rows)).map((row) => row.repair?.code);
   assert.deepEqual(await codes(), ["READY", "PROVIDER_UNCONFIRMED", undefined]);
+  assert.equal((await repair.withLiveRepair(rows))[0].currency, DEVISE, "un vieux passage n'a pas noté la devise");
 
   const refused = await repair.releaseStuckReserve(doubt.tx._id);
   assert.deepEqual([refused.released, refused.code], [false, "PROVIDER_UNCONFIRMED"]);
@@ -201,4 +202,35 @@ test("un transfert mobile money annulé avant son départ est rendu, sans destin
   assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
   const saved = await Transaction.findById(tx._id).lean();
   assert.equal(saved.metadata.provider, "wave", "le reste du dossier est gardé");
+});
+
+/** Un envoi mobile money remis à Monerails, puis annulé sans réponse. */
+const sentOut = () =>
+  blocked({
+    metadata: { execution: { submittedAt: "2026-12-15T16:15:00Z", providerResponse: { ok: true, provider: "monerails" } } },
+    fields: { flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT", provider: "mobilemoney", receiver: null },
+  });
+
+test("parti chez le prestataire : sa réponse décide, et dix clics ne rendent qu'une fois", async () => {
+  const { tx, sender } = await sentOut();
+  for (const verdict of ["PAID", "PENDING", "UNREACHABLE", "UNCLEAR"]) {
+    const out = await repair.releaseStuckReserve(tx._id, { ask: async () => verdict });
+    assert.deepEqual([out.released, out.code], [false, `PROVIDER_${verdict}`]);
+  }
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+
+  const r = await H.rafale(10, () => repair.releaseStuckReserve(tx._id, { ask: async () => "NOT_SENT" }));
+  assert.equal(r.reussites.filter((x) => x.released).length, 1, JSON.stringify([...r.parCause]));
+  assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
+  assert.match((await Transaction.findById(tx._id).lean()).metadata.reserveRepair.proof, /inconnu du prestataire/);
+});
+
+test("l'envoi change pendant la question ⇒ la réponse ne vaut plus, rien n'est rendu", async () => {
+  const { tx, sender } = await sentOut();
+  const ask = async () => {
+    await Transaction.collection.updateOne({ _id: tx._id }, { $set: { providerReference: "po_nouveau" } });
+    return "NOT_SENT";
+  };
+  assert.deepEqual((await repair.releaseStuckReserve(tx._id, { ask })).released, false);
+  assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
 });
