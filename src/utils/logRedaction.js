@@ -33,8 +33,11 @@ const RULES = Object.freeze([
   [/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, `Bearer ${REDACTED}`],
   [SECRET_ASSIGNMENT, `$1${REDACTED}`],
   [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "[jwt]"],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]"],
-  [/(?<![\w+])\+\d{8,15}(?!\d)/g, (m) => `[phone:…${m.slice(-4)}]`],
+  // `%40`, `%2B` : la même donnée, telle qu'elle voyage dans une adresse de recherche.
+  [/[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi, "[email]"],
+  [/(?<![\w+])(?:\+|%2B)\d{8,15}(?!\d)/gi, (m) => `[phone:…${m.slice(-4)}]`],
+  // Un numéro local n'a pas de `+` : seul le nom du champ dit que c'en est un.
+  [/(\b\w*(?:phone|msisdn)\w*["']?\s*[:=]\s*["']?)(\d(?:[ .-]?\d){6,14})(?!\d)/gi, (m, key, n) => `${key}[phone:…${n.replace(/\D/g, "").slice(-4)}]`],
   // Card PAN: network prefix (2-6) AND a valid Luhn checksum, as card-data
   // scanners do — a 13-digit millisecond timestamp is not a card.
   [/(?<![\w-])[2-6](?:[ -]?\d){12,18}(?![\w-])/g, (m) => (luhnValid(m.replace(/\D/g, "")) ? "[card]" : m)],

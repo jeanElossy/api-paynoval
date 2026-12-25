@@ -30,6 +30,7 @@ const { LimitError, describeLimitRefusal } = require("../services/limits/limitPo
  * Voir `services/risk/index.js` — tout y est paresseux et rien n'y lève.
  */
 const riskEngine = require("../services/risk");
+const { isKycVerified } = require("../services/transactions/shared/transactionEligibility");
 
 const RISKY_COUNTRIES_ISO = new Set([
   "IR",
@@ -278,20 +279,6 @@ function isPhoneVerified(user = {}) {
     isPositiveFlag(user.verifications?.phone?.status) ||
     isPositiveFlag(user.profile?.phoneVerified) ||
     isPositiveFlag(user.profile?.phoneVerifiedAt)
-  );
-}
-
-function isKycValid(user = {}) {
-  const level = Number(user.kycLevel || user.profile?.kycLevel || 0);
-
-  return (
-    level >= 2 ||
-    isApprovedStatus(user.kycStatus) ||
-    isApprovedStatus(user.kyc?.status) ||
-    isApprovedStatus(user.kyc?.verificationStatus) ||
-    isApprovedStatus(user.verifications?.kyc?.status) ||
-    isPositiveFlag(user.kycVerified) ||
-    isPositiveFlag(user.isKycVerified)
   );
 }
 
@@ -546,11 +533,7 @@ function buildEffectiveAmlUser(req) {
     baseUser.isPhoneVerified === true ||
     isPhoneVerified(baseUser);
 
-  const kycVerified =
-    snapshot.kycVerified === true ||
-    baseUser.kycVerified === true ||
-    baseUser.isKycVerified === true ||
-    isKycValid(baseUser);
+  const kycVerified = snapshot.kycVerified === true || isKycVerified(baseUser);
 
   const userId = getUserId(baseUser);
 
@@ -894,7 +877,7 @@ module.exports = async function amlMiddleware(req, res, next) {
        * « entreprise » validait le KYB par un stub qui rendait toujours
        * « validé » (échec en OUVERTURE) : elle est retirée avec le KYB.
        */
-      if (!isKycValid(user)) {
+      if (!isKycVerified(user)) {
         logger.warn("[AML] KYC insuffisant", {
           provider,
           userId,

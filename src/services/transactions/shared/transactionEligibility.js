@@ -186,11 +186,14 @@ function isPhoneVerified(user = {}) {
 }
 
 function isKycVerified(user = {}) {
+  // Le statut décide seul : un dossier rejeté, gelé par la conformité ou à refaire
+  // n'est plus vérifié, même si le niveau acquis avant est resté à 2.
+  if (user.kycStatus) return isApprovedStatus(user.kycStatus);
+
   const level = Number(user.kycLevel || user.profile?.kycLevel || 0);
 
   return (
     level >= 2 ||
-    isApprovedStatus(user.kycStatus) ||
     isApprovedStatus(user.kyc?.status) ||
     isApprovedStatus(user.kyc?.verificationStatus) ||
     isApprovedStatus(user.verifications?.kyc?.status) ||
