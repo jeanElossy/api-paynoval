@@ -53,6 +53,16 @@ test("une session révoquée ou expirée est refusée", async () => {
   }
 });
 
+test("⚠️ une console verrouillée est refusée, même avec un jeton encore valide", async () => {
+  const refusal = await readSessionRefusal({
+    user: { role: "admin", _id: "u1" },
+    decoded: { sid: SID },
+    database: databaseWith({ revokedAt: null, absoluteExpiresAt: new Date(NOW + 1000), lockedAt: new Date(NOW) }),
+    now: NOW,
+  });
+  assert.equal(refusal.status, 401);
+});
+
 test("une session vivante passe", async () => {
   const refusal = await readSessionRefusal({
     user: { role: "superadmin", _id: "u1" },

@@ -36,7 +36,7 @@ async function readSessionRefusal({ user, decoded, database, now = Date.now() })
   try {
     session = await database.collection("staffsessions").findOne(
       { _id: new mongoose.Types.ObjectId(String(decoded.sid)), user: user._id },
-      { projection: { revokedAt: 1, absoluteExpiresAt: 1 } }
+      { projection: { revokedAt: 1, absoluteExpiresAt: 1, lockedAt: 1 } }
     );
   } catch (_err) {
     return { status: 503, message: "Vérification de session indisponible" };
@@ -45,6 +45,8 @@ async function readSessionRefusal({ user, decoded, database, now = Date.now() })
   if (!session || session.revokedAt || new Date(session.absoluteExpiresAt).getTime() <= now) {
     return { status: 401, message: "Session du personnel expirée" };
   }
+  // Console verrouillée pour inactivité : rouverte par le backend, avec un code.
+  if (session.lockedAt) return { status: 401, message: "Session du personnel verrouillée" };
   return null;
 }
 
