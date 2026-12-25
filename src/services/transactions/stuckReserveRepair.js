@@ -26,28 +26,29 @@ const { stuckReservationQuery } = require("../reconciliation/transactionReconcil
 
 const CLOSED = Object.freeze(["failed", "cancelled"]);
 
-/** Ce qu'on peut faire de cette transaction. PURE. `entries` : ses écritures au grand livre. */
+/** Ce qu'on peut faire de cette transaction. PURE. `entries` : ses écritures au grand livre. `code` : pour l'écran. */
 function decideStuckReserve(tx = {}, entries = []) {
   const entryTypes = entries.map((entry) => entry.entryType);
-  const review = (reason) => ({ action: "review", reason });
+  const review = (code, reason) => ({ action: "review", code, reason });
 
-  if (tx.fundsCaptured || tx.beneficiaryCredited) return review("les fonds ont déjà bougé : à rembourser, pas à libérer");
-  if (!tx.fundsReserved || tx.reserveReleased) return review("aucune réserve à rendre");
-  if (!CLOSED.includes(tx.status)) return review(`encore ouverte (${tx.status}) : l'annuler d'abord, l'argent suivra`);
-  if (!entryTypes.includes("RESERVE")) return review("aucune écriture de réservation au grand livre");
-  if (entryTypes.some((type) => type !== "RESERVE")) return review("le grand livre porte déjà une suite à cette réservation");
+  if (tx.fundsCaptured || tx.beneficiaryCredited) return review("FUNDS_MOVED", "les fonds ont déjà bougé : à rembourser, pas à libérer");
+  if (tx.reserveReleased) return review("RETURNED", "argent déjà rendu");
+  if (!tx.fundsReserved) return review("NOTHING_HELD", "aucune réserve à rendre");
+  if (!CLOSED.includes(tx.status)) return review("STILL_OPEN", `encore ouverte (${tx.status}) : l'annuler d'abord, l'argent suivra`);
+  if (!entryTypes.includes("RESERVE")) return review("NO_RESERVE_ENTRY", "aucune écriture de réservation au grand livre");
+  if (entryTypes.some((type) => type !== "RESERVE")) return review("LEDGER_SEQUEL", "le grand livre porte déjà une suite à cette réservation");
 
   // Le grand livre fait foi : on ne rend que ce qu'il dit avoir réservé.
   const reserved = entries.filter((entry) => entry.direction === "DEBIT").reduce((sum, entry) => sum + Number(entry.amount), 0);
-  if (Math.abs(reserved - resolveGrossSource(tx)) > 0.005) return review("le montant réservé au grand livre n'est pas celui de la transaction");
+  if (Math.abs(reserved - resolveGrossSource(tx)) > 0.005) return review("AMOUNT_MISMATCH", "le montant réservé au grand livre n'est pas celui de la transaction");
 
   const execution = tx.metadata?.execution || {};
   const reachedProvider = Boolean(execution.submittedAt || execution.inFlight || tx.providerReference);
   if (reachedProvider && execution.providerResponse?.ok !== false) {
-    return review("partie chez le prestataire sans refus écrit : vérifier chez lui d'abord");
+    return review("PROVIDER_UNCONFIRMED", "partie chez le prestataire sans refus écrit : vérifier chez lui d'abord");
   }
 
-  return { action: "release", reason: "échec certain, argent jamais rendu" };
+  return { action: "release", code: "READY", reason: "échec certain, argent jamais rendu" };
 }
 
 const entriesOf = (transactionId, session = null) =>
@@ -65,6 +66,28 @@ async function planStuckReserves({ limit = 500 } = {}) {
 }
 
 /**
+ * Les anomalies d'un contrôle datent de son passage. Chaque réserve bloquée reçoit
+ * ici son état d'AUJOURD'HUI (`repair`) : déjà rendue, à rendre, ou pourquoi pas.
+ */
+async function withLiveRepair(anomalies = []) {
+  const ids = anomalies.filter((row) => row.type === "STUCK_RESERVATION").map((row) => String(row.transactionId));
+  if (!ids.length) return anomalies;
+
+  const [txs, entries] = await Promise.all([
+    runtime.Transaction.find({ _id: { $in: ids } }).lean(),
+    runtime.LedgerEntry.find({ transactionId: { $in: ids } }).select("transactionId entryType direction amount").lean(),
+  ]);
+  const byId = new Map(txs.map((tx) => [String(tx._id), tx]));
+
+  return anomalies.map((row) => {
+    const tx = byId.get(String(row.transactionId));
+    if (row.type !== "STUCK_RESERVATION" || !tx) return row;
+    const { action, code } = decideStuckReserve(tx, entries.filter((entry) => String(entry.transactionId) === String(tx._id)));
+    return { ...row, status: tx.status, repair: { action, code } };
+  });
+}
+
+/**
  * Rend la réserve d'UNE transaction, relue et rejugée dans la transaction Mongo.
  * Le client est prévenu dans le même mouvement : il avait reçu l'annulation, pas
  * son argent.
@@ -79,7 +102,7 @@ async function releaseStuckReserve(transactionId, { now = new Date(), actor = "s
     return await runtime.runInTransaction(session, async (active) => {
       const tx = await runtime.Transaction.findById(transactionId).session(active);
       const decision = decideStuckReserve(tx || {}, tx ? await entriesOf(tx._id, active) : []);
-      if (decision.action !== "release") return { released: false, reason: decision.reason };
+      if (decision.action !== "release") return { released: false, code: decision.code, reason: decision.reason };
 
       const outcome = await releaseHeldReserve({ tx, session: active, now });
       tx.metadata = {
@@ -110,4 +133,4 @@ function auditRelease(outcome, { actor, source, log = require("../aml").logTrans
   });
 }
 
-module.exports = { auditRelease, decideStuckReserve, planStuckReserves, releaseStuckReserve };
+module.exports = { auditRelease, decideStuckReserve, planStuckReserves, releaseStuckReserve, withLiveRepair };

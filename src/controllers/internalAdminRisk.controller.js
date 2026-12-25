@@ -51,7 +51,10 @@ exports.latestReconciliation = async (_req, res) => {
     const latest = new Map();
     for (const run of items) if (!latest.has(run.job)) latest.set(run.job, run);
 
-    res.json({ success: true, data: [...latest.values()], readAt: new Date() });
+    const { withLiveRepair } = require("../services/transactions/stuckReserveRepair");
+    const data = await Promise.all([...latest.values()].map(async (run) => ({ ...run, anomalies: await withLiveRepair(run.anomalies) })));
+
+    res.json({ success: true, data, readAt: new Date() });
   } catch (err) {
     res.status(503).json({ success: false, code: "RECONCILIATION_UNAVAILABLE", error: err.message });
   }
@@ -105,7 +108,7 @@ exports.releaseReserve = async (req, res) => {
     const outcome = await releaseStuckReserve(transactionId, { actor });
 
     if (!outcome.released) {
-      return res.status(409).json({ success: false, code: "RESERVE_NOT_RELEASABLE", error: `Rien n'a été rendu : ${outcome.reason}.` });
+      return res.status(409).json({ success: false, code: "RESERVE_NOT_RELEASABLE", reason: outcome.code, error: `Rien n'a été rendu : ${outcome.reason}.` });
     }
 
     // L'argent est rendu : une trace perdue se signale, elle n'annule pas la réponse.

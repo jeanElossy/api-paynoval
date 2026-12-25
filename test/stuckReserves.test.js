@@ -86,27 +86,25 @@ test("refus écrit du prestataire ⇒ à rendre", () => {
 
 test("le moindre doute ⇒ à examiner, jamais rendu", () => {
   const doubts = {
-    "statut ouvert": [closed({ status: "pending" }), RESERVED],
-    "en cours chez le prestataire": [closed({ status: "processing" }), RESERVED],
-    "parti, sans réponse écrite": [closed({ metadata: { execution: { submittedAt: "2026-12-01" } } }), RESERVED],
-    "envoi en vol": [closed({ metadata: { execution: { inFlight: true } } }), RESERVED],
-    "référence prestataire": [closed({ providerReference: "abc" }), RESERVED],
-    "accepté par le prestataire": [
-      closed({ metadata: { execution: { submittedAt: "x", providerResponse: { ok: true } } } }),
-      RESERVED,
-    ],
-    "déjà rendue au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_RELEASE")]],
-    "déjà capturée au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_CAPTURE")]],
-    "réservation introuvable": [closed(), []],
-    "montant différent au grand livre": [closed(), legs("RESERVE", 3500)],
-    "fonds capturés": [closed({ fundsCaptured: true }), RESERVED],
-    "bénéficiaire crédité": [closed({ beneficiaryCredited: true }), RESERVED],
-    "réserve déjà rendue": [closed({ reserveReleased: true }), RESERVED],
-    "transaction vide": [{}, []],
+    "statut ouvert": [closed({ status: "pending" }), RESERVED, "STILL_OPEN"],
+    "en cours chez le prestataire": [closed({ status: "processing" }), RESERVED, "STILL_OPEN"],
+    "parti, sans réponse écrite": [closed({ metadata: { execution: { submittedAt: "2026-12-01" } } }), RESERVED, "PROVIDER_UNCONFIRMED"],
+    "envoi en vol": [closed({ metadata: { execution: { inFlight: true } } }), RESERVED, "PROVIDER_UNCONFIRMED"],
+    "référence prestataire": [closed({ providerReference: "abc" }), RESERVED, "PROVIDER_UNCONFIRMED"],
+    "accepté par le prestataire": [closed({ metadata: { execution: { submittedAt: "x", providerResponse: { ok: true } } } }), RESERVED, "PROVIDER_UNCONFIRMED"],
+    "déjà rendue au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_RELEASE")], "LEDGER_SEQUEL"],
+    "déjà capturée au grand livre": [closed(), [...RESERVED, ...legs("RESERVE_CAPTURE")], "LEDGER_SEQUEL"],
+    "réservation introuvable": [closed(), [], "NO_RESERVE_ENTRY"],
+    "montant différent au grand livre": [closed(), legs("RESERVE", 3500), "AMOUNT_MISMATCH"],
+    "fonds capturés": [closed({ fundsCaptured: true }), RESERVED, "FUNDS_MOVED"],
+    "bénéficiaire crédité": [closed({ beneficiaryCredited: true }), RESERVED, "FUNDS_MOVED"],
+    "réserve déjà rendue": [closed({ reserveReleased: true }), RESERVED, "RETURNED"],
+    "transaction vide": [{}, [], "NOTHING_HELD"],
   };
-  for (const [name, [tx, entries]] of Object.entries(doubts)) {
+  for (const [name, [tx, entries, code]] of Object.entries(doubts)) {
     const decision = decideStuckReserve(tx, entries);
     assert.equal(decision.action, "review", name);
+    assert.equal(decision.code, code, name);
     assert.ok(decision.reason, name);
   }
 });

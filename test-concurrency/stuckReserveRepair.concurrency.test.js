@@ -45,7 +45,7 @@ after(async () => {
 const dec = (n) => mongoose.Types.Decimal128.fromString(String(n));
 
 /** Un client crédité de 10 000, dont `amount` est resté réservé derrière une transaction close. */
-async function blocked({ amount = 4000, status = "cancelled", metadata = null } = {}) {
+async function blocked({ amount = 4000, status = "cancelled", metadata = null, fields = {} } = {}) {
   const sender = new mongoose.Types.ObjectId();
   const credit = { _id: new mongoose.Types.ObjectId(), reference: `SRC-${sender}`, flow: "PAYNOVAL_INTERNAL_TRANSFER", mode: MODE };
   const old = new Date(Date.now() - 20 * 24 * 3600 * 1000);
@@ -69,6 +69,7 @@ async function blocked({ amount = 4000, status = "cancelled", metadata = null } 
     createdAt: old,
     updatedAt: old,
     metadata,
+    ...fields,
   };
   users.push(sender);
   txIds.push(credit._id, tx._id);
@@ -161,4 +162,43 @@ test("le modèle refuse d'enregistrer une annulation qui garde l'argent", async 
   await assert.rejects(doc.save(), { code: "FUNDS_STILL_HELD" });
   assert.equal((await Transaction.findById(tx._id).lean()).status, "pending");
   assert.deepEqual(await walletOf(sender), { available: 6000, reserved: 4000, total: 10000 });
+});
+
+test("l'état relu aujourd'hui, pas celui du dernier contrôle", async () => {
+  const [ready, doubt] = [await blocked(), await blocked({ metadata: { execution: { submittedAt: "2026-12-01" } } })];
+  const rows = [
+    { type: "STUCK_RESERVATION", transactionId: ready.tx._id, status: "cancelled" },
+    { type: "STUCK_RESERVATION", transactionId: String(doubt.tx._id), status: "cancelled" },
+    { type: "WALLET_LEDGER_TOTAL_DRIFT", walletId: "w" },
+  ];
+  const codes = async () => (await repair.withLiveRepair(rows)).map((row) => row.repair?.code);
+  assert.deepEqual(await codes(), ["READY", "PROVIDER_UNCONFIRMED", undefined]);
+
+  const refused = await repair.releaseStuckReserve(doubt.tx._id);
+  assert.deepEqual([refused.released, refused.code], [false, "PROVIDER_UNCONFIRMED"]);
+  assert.equal((await repair.releaseStuckReserve(ready.tx._id)).released, true);
+  assert.deepEqual(await codes(), ["RETURNED", "PROVIDER_UNCONFIRMED", undefined]);
+});
+
+test("un transfert mobile money annulé avant son départ est rendu, sans destinataire PayNoval", async () => {
+  const { tx, sender } = await blocked({
+    metadata: { provider: "wave" },
+    fields: {
+      reference: `PNV-EXT-${Date.now()}`,
+      flow: "PAYNOVAL_TO_MOBILEMONEY_PAYOUT",
+      operationKind: "transfer",
+      operationType: "TRANSFER",
+      provider: "mobilemoney",
+      destination: "mobilemoney",
+      funds: "paynoval",
+      receiver: null,
+      providerReference: null,
+      providerStatus: "AWAITING_RECIPIENT_CLAIM",
+      autoCancelledAt: new Date(),
+    },
+  });
+  assert.equal((await repair.releaseStuckReserve(tx._id)).released, true);
+  assert.deepEqual(await walletOf(sender), { available: 10000, reserved: 0, total: 10000 });
+  const saved = await Transaction.findById(tx._id).lean();
+  assert.equal(saved.metadata.provider, "wave", "le reste du dossier est gardé");
 });
