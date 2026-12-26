@@ -213,16 +213,28 @@ function createMonerailsAdapter(overrides = {}) {
 
   /** Consigne au payeur ; une page refusée se dit au journal, avec son site et sa conséquence. */
   function payerNextAction(raw, cfg, reference) {
-    const options = { redirectHosts: cfg.redirectHosts };
+    const options = { redirectHosts: cfg.redirectHosts, trustReceivedPage: cfg.trustReceivedPage === true };
+    const action = sanitizeCollectionNextAction(raw, options);
     const site = refusedRedirectHost(raw, options);
-    if (site) {
+    if (site && options.trustReceivedPage) {
       deps.logger?.error?.(
-        "[monerails] page de l'opérateur REFUSÉE — CONSÉQUENCE : le client ne peut pas valider, le dépôt reste en attente. " +
-          "Si ce site est bien celui de l'opérateur, l'ajouter à MONERAILS_REDIRECT_HOSTS",
+        "[monerails] page de l'opérateur REFUSÉE (adresse non https ou illisible) — CONSÉQUENCE : le client ne peut pas valider, " +
+          "le dépôt reste en attente. À signaler à Monerails",
         { reference, site }
       );
+    } else if (site) {
+      deps.logger?.warn?.(
+        "[monerails] MODE TEST : page de l'opérateur non ouverte — le simulateur valide le dépôt seul. " +
+          "Ne l'ajouter à MONERAILS_REDIRECT_HOSTS que si ce site existe vraiment",
+        { reference, site }
+      );
+    } else if (action?.type === "mobile_money_redirect") {
+      const opened = new URL(action.url).hostname;
+      if (!cfg.redirectHosts.includes(opened)) {
+        deps.logger?.info?.("[monerails] page de l'opérateur suivie sur un site nouveau", { reference, site: opened });
+      }
     }
-    return sanitizeCollectionNextAction(raw, options);
+    return action;
   }
 
   /** Réponse de création → résultat d'adaptateur. */

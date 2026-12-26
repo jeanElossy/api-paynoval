@@ -23,7 +23,7 @@
  *   MONERAILS_WEBHOOK_SECRET_PREVIOUS ancien secret pendant une rotation
  *   MONERAILS_WEBHOOK_TOLERANCE_SEC   défaut 300, borné à [30, 600]
  *   MONERAILS_TIMEOUT_MS              défaut 15000, borné à [2000, 60000]
- *   MONERAILS_REDIRECT_HOSTS          hôtes https autorisés EN PLUS de ceux connus d'office
+ *   MONERAILS_REDIRECT_HOSTS          en test : hôtes https autorisés EN PLUS de ceux connus d'office
  *   MONERAILS_TEST_PHONE_RESULT       clé de test seulement : `failure` joue un échec
  */
 
@@ -91,6 +91,8 @@ function resolveMonerailsConfig(env = process.env) {
       600
     ),
     redirectHosts: [...new Set([...KNOWN_OPERATOR_HOSTS, ...csv(env.MONERAILS_REDIRECT_HOSTS)])],
+    // En production, la page suivie est celle que Monerails rend (`sanitizeCollectionNextAction`).
+    trustReceivedPage: isProduction,
     testPhoneResult:
       String(env.MONERAILS_TEST_PHONE_RESULT || "").trim().toLowerCase() === "failure" ? "failure" : "success",
   };
@@ -127,7 +129,9 @@ function describeMonerails(env = process.env) {
       : "FERMÉS — MONERAILS_WEBHOOK_SECRET absent : tout rappel sera refusé en 401",
     webhooksReady: cfg.webhookSecrets.length > 0,
     redirectHosts: cfg.redirectHosts.length,
-    redirectPages: `pages d'opérateur autorisées : ${cfg.redirectHosts.join(", ")} (toute autre est refusée)`,
+    redirectPages: cfg.trustReceivedPage
+      ? "pages d'opérateur : l'adresse https rendue par Monerails est suivie, tout site nouveau est nommé au journal"
+      : `pages d'opérateur autorisées : ${cfg.redirectHosts.join(", ")} (toute autre est refusée)`,
     testPhones:
       cfg.keyCheck.keyMode === KEY_MODES.TEST
         ? `numéros de TEST envoyés à la place des vrais (${Object.keys(TEST_PHONE_NUMBERS).join(", ")}), ` +

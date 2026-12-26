@@ -92,4 +92,5 @@ test("le démarrage dit quelles pages d'opérateur peuvent s'ouvrir", () => {
   const say = (env) => formatProviderRailsReport(describeProviderRails(env)).join("\n");
   assert.match(say(STAGING_READY), /pages d'opérateur autorisées : pay\.wave\.com \(/);
   assert.match(say({ ...STAGING_READY, MONERAILS_REDIRECT_HOSTS: "pay.example.test" }), /autorisées : pay\.wave\.com, pay\.example\.test \(/);
+  assert.match(say({ ...STAGING_READY, APP_ENV: "production", MONERAILS_API_KEY: "mr_live_SECRETKEY0001" }), /l'adresse https rendue par Monerails est suivie/);
 });
