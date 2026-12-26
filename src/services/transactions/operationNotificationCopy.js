@@ -55,6 +55,7 @@
 
 const { readMoneyField, buildSenderFee, buildSenderNet } = require("../../utils/txMoneyFields");
 const { operationFamilyOf, INBOUND_FLOWS } = require("../notifications/transactionTypes");
+const { MOBILE_MONEY_OPERATOR_CATALOG } = require("../../providers/monerails/monerailsRules");
 
 /** Envois sortants : retrait vers soi OU transfert à un tiers. */
 const OUTBOUND_FLOWS = Object.freeze([
@@ -86,15 +87,56 @@ const STAGES = Object.freeze({
  */
 const PHONE_PREFIXES = Object.freeze(["1", "33", "34", "44", "49", "32", "225", "223", "226"]);
 
-/** Libellé commercial d'un opérateur de mobile money. Inconnu ⇒ `null`. */
+/**
+ * Mots posés par défaut à la place d'un nom. Un message ne les montre JAMAIS
+ * (2026-12-26 : « vers Destinataire », « Source externe » lus par l'utilisateur).
+ */
+const PLACEHOLDER_NAMES = Object.freeze(
+  new Set([
+    "bénéficiaire externe",
+    "source externe",
+    "destinataire",
+    "destinataire paynoval",
+    "bénéficiaire",
+    "expéditeur",
+    "utilisateur paynoval",
+    "external source",
+    "external recipient",
+    "recipient",
+    "beneficiary",
+    "sender",
+  ])
+);
+
+/** Vrai nom, ou `""` : ni mot de remplissage, ni adresse e-mail (règle B.4). */
+function realNameOf(...values) {
+  for (const value of values) {
+    const name = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (name && !name.includes("@") && !PLACEHOLDER_NAMES.has(name.toLowerCase())) return name;
+  }
+
+  return "";
+}
+
+/**
+ * Libellé commercial d'un opérateur de mobile money, lu dans le catalogue
+ * UNIQUE (`monerailsRules`) : les quatorze opérateurs servis, nommés comme dans
+ * l'app. Quatre seulement étaient reconnus avant le 2026-12-26, les autres
+ * s'affichaient « Mobile Money ». Inconnu ⇒ `null`, jamais deviné.
+ */
 function operatorNameOf(raw) {
   const key = String(raw || "").toLowerCase().replace(/[^a-z]/g, "");
 
   if (!key) return null;
-  if (key.includes("orange")) return "Orange Money";
-  if (key.includes("mtn")) return "MTN Mobile Money";
-  if (key.includes("moov") || key.includes("flooz")) return "Moov Money";
-  if (key.includes("wave")) return "Wave";
+  if (Object.hasOwn(MOBILE_MONEY_OPERATOR_CATALOG, key)) return MOBILE_MONEY_OPERATOR_CATALOG[key].name;
+
+  // Anciennes écritures : « orange_money_ci », « mtn_momo », « flooz »…
+  if (key.includes("orange")) return MOBILE_MONEY_OPERATOR_CATALOG.orange.name;
+  if (key.includes("mtn")) return MOBILE_MONEY_OPERATOR_CATALOG.mtn.name;
+  if (key.includes("moov") || key.includes("flooz")) return MOBILE_MONEY_OPERATOR_CATALOG.moov.name;
+  if (key.includes("wave")) return MOBILE_MONEY_OPERATOR_CATALOG.wave.name;
+  if (key.includes("airtel")) return MOBILE_MONEY_OPERATOR_CATALOG.airtel.name;
+  if (key === "freemoney") return MOBILE_MONEY_OPERATOR_CATALOG.free.name;
 
   return null;
 }
@@ -242,15 +284,8 @@ function methodPhraseFr(instrument = {}, operation) {
 /** Nom du bénéficiaire d'un transfert externe, s'il a été saisi. */
 function beneficiaryNameOf(tx) {
   const bag = { ...(tx?.metadata?.externalRecipient || {}), ...(tx?.meta?.externalRecipient || {}) };
-  const candidates = [tx?.nameDestinataire, bag.recipientName, bag.cardHolder];
 
-  for (const value of candidates) {
-    const name = String(value || "").trim();
-    // Valeur posée par défaut à l'initiation quand rien n'a été saisi.
-    if (name && name !== "Bénéficiaire externe") return name;
-  }
-
-  return "";
+  return realNameOf(tx?.nameDestinataire, bag.recipientName, bag.cardHolder);
 }
 
 /** Bénéficiaire affiché : « Awa Koné · Orange Money +225 07 00 49 59 52 ». */
@@ -340,7 +375,8 @@ function stageDateOf(tx, stage) {
  * @param {boolean} [p.fundsReturned]  retrait / transfert : réserve rendue
  * @param {boolean} [p.balanceCredited] dépôt : solde crédité
  * @param {string}  [p.cancellationFeeText]
- * @param {boolean} [p.awaitingClaim]  transfert : lien SMS envoyé au destinataire
+ * @param {string}  [p.recipientName]  transfert : nom seul de la personne (« Awa Koné »)
+ * @param {boolean} [p.awaitingClaim]  transfert : la personne doit accepter par le lien SMS
  * @returns {{type: string, title: string, message: string}}
  */
 function buildHolderMessage({
@@ -353,6 +389,7 @@ function buildHolderMessage({
   fundsReturned = false,
   balanceCredited = false,
   cancellationFeeText = "",
+  recipientName = "",
   awaitingClaim = false,
 } = {}) {
   const type = `transaction_${status}`;
@@ -416,13 +453,21 @@ function buildHolderMessage({
   if (operation === "TRANSFER") {
     const to = beneficiary || method ? ` vers ${beneficiary || method}` : "";
 
+    /**
+     * AU FUTUR (2026-12-26) : cette notification est écrite AVANT l'envoi du SMS
+     * (`sendLinkAfterCommit`). « a reçu un lien » était faux quand il échouait.
+     */
+    const claim = !awaitingClaim
+      ? ""
+      : recipientName
+      ? ` ${recipientName} va recevoir un lien par SMS pour accepter l'argent.`
+      : " Un lien va être envoyé par SMS pour accepter l'argent.";
+
     if (String(status) === "review_approved") {
-      const claim = awaitingClaim ? " Le destinataire reçoit un lien par SMS pour l'accepter." : "";
       return { type, title: "Transfert validé", message: `Votre transfert${of}${to} est validé et reprend son cours.${claim}${ref}` };
     }
 
     if (String(status) === "initiated") {
-      const claim = awaitingClaim ? " Le destinataire a reçu un lien par SMS pour l'accepter." : "";
       return { type, title: "Transfert initié", message: `Votre transfert${of}${to} a été initié.${claim}${ref}` };
     }
 
@@ -472,6 +517,7 @@ module.exports = {
   operationOf,
   operatorNameOf,
   railOf,
+  realNameOf,
   resolveNotificationParties,
   stageDateOf,
   stageOf,

@@ -359,7 +359,7 @@ test("titulaire anglophone : l'instrument est libellé en anglais pour le gabari
 /* ══════════════════════════════════════════════════════════════════════════ */
 
 const TRANSFERT = [
-  ["initiated", {}, "TRANSACTION_SENT", "Transfert initié", /^Votre transfert de 10 000 FCFA vers Moussa Traoré · Wave \+225 01 02 03 04 05 a été initié\. Le destinataire a reçu un lien par SMS pour l'accepter\. Référence : PNV-TRF-1\.$/],
+  ["initiated", {}, "TRANSACTION_SENT", "Transfert initié", /^Votre transfert de 10 000 FCFA vers Moussa Traoré · Wave \+225 01 02 03 04 05 a été initié\. Moussa Traoré va recevoir un lien par SMS pour accepter l'argent\. Référence : PNV-TRF-1\.$/],
   ["processing", {}, "TRANSACTION_SENT", "Transfert en cours", /est en cours de traitement\./],
   ["confirmed", {}, "TRANSACTION_SENT", "Transfert effectué", /a été effectué\./],
   ["failed", { reversedAt: new Date() }, "TRANSACTION_FAILED", "Transfert échoué", /n'a pas abouti : vos fonds sont restitués sur votre solde\./],
@@ -481,7 +481,10 @@ test("claim_locked : l'expéditeur seul, comme avant", async () => {
   const { evts } = await notifier(transfertExterne(), "claim_locked", { session: null });
 
   assert.equal(evts.length, 1);
-  assert.equal(evts[0].payload.title, "Lien du destinataire bloqué");
+  assert.equal(evts[0].payload.title, "Lien de transfert bloqué");
+  // Le compte du bénéficiaire n'est pas chargé : son nom vient de la transaction.
+  assert.match(espaces(evts[0].payload.message), /votre transfert de .* vers Moussa Traoré\./);
+  assert.equal(evts[0].payload.data.receiverName, "Moussa Traoré");
   assert.equal(evts[0].payload.notificationType, "TRANSACTION_SENT");
 });
 
