@@ -27,7 +27,13 @@ const {
   settlementPayloadFor,
   failurePayloadFor,
 } = require("../../src/services/monerails/monerailsSyncRules");
-const { syncMonerailsOnce, syncDisabledReason, refreshWatchedOrder } = require("../../src/services/monerails/monerailsSync");
+const {
+  syncMonerailsOnce,
+  syncDisabledReason,
+  refreshWatchedOrder,
+  refreshRecentOrders,
+  startMonerailsSyncWorker,
+} = require("../../src/services/monerails/monerailsSync");
 
 const T0 = Date.parse("2026-12-14T10:00:00Z");
 const MIN = 60 * 1000;
@@ -410,4 +416,72 @@ test("jamais relu : simulation, opération finie, envoi incertain ou en cours, a
   }
   assert.equal(await watch(depositTx("off"), { disabled: "MONERAILS_SYNC_WORKER=false" }), false);
   assert.equal(state.reads, 0);
+});
+
+/* ── App fermée : ordres récents (2026-12-26) ─────────────────────────────── */
+
+function recent(orders, retrieval) {
+  const { state } = watcher();
+  const deps = {
+    now: () => state.now,
+    findRecentOrders: async (since) => {
+      state.since = since;
+      return typeof orders === "function" ? orders() : orders;
+    },
+    retrieve: async ({ providerReference }) => {
+      state.reads += 1;
+      return retrieval(providerReference);
+    },
+    settle: async (payload) => state.settled.push(payload.transactionId),
+  };
+  return { state, run: (options = {}) => refreshRecentOrders({ deps, disabled: null, ...options }) };
+}
+
+test("⚠️ app fermée : dépôt, retrait et transfert récents réglés sans attendre 30 minutes", async () => {
+  const orders = [
+    depositTx("r1", { providerReference: "ok1" }),
+    payoutTx({ _id: "r2", mode: "live", status: "processing", providerReference: "ok2" }),
+    depositTx("r3", { providerReference: "wait" }),
+    depositTx("r4", { providerReference: "boom" }),
+    depositTx("r5", { providerReference: "ok5" }),
+  ];
+  const { state, run } = recent(orders, (ref) => {
+    if (ref === "boom") throw new Error("réseau");
+    return ref === "wait" ? found("processing", "processing") : found("succeeded", "completed", { id: ref });
+  });
+  assert.equal(await run(), 3);
+  assert.deepEqual(state.settled, ["r1", "r2", "r5"], "l'ordre en panne n'arrête pas les suivants");
+  assert.ok(T0 - state.since > 30 * MIN, "la fenêtre rejoint le tour périodique, sans trou");
+});
+
+test("ordres récents : un seul passage à la fois, base en panne sans exception, reprise éteinte", async () => {
+  let release;
+  const slow = recent(() => new Promise((resolve) => { release = () => resolve([]); }), () => notFound);
+  const first = slow.run();
+  const other = recent([depositTx("o1")], () => found("succeeded", "completed"));
+  assert.equal(await other.run(), 0);
+  assert.equal(other.state.reads, 0);
+  release();
+  await first;
+
+  const broken = recent(() => { throw new Error("base"); }, () => notFound);
+  assert.equal(await broken.run(), 0);
+  assert.equal(await other.run({ disabled: "éteinte" }), 0);
+  assert.equal(await other.run(), 1, "libre de nouveau");
+});
+
+test("le démarrage lance la relecture des ordres récents, l'arrêt la coupe", async () => {
+  let runs = 0;
+  const worker = startMonerailsSyncWorker({
+    env: { APP_ENV: "staging", MONERAILS_API_KEY: "mr_test_abcdefghijklmnop" },
+    runOnce: async () => {},
+    recentMs: 5,
+    runRecent: () => { runs += 1; },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  worker.stop();
+  const seen = runs;
+  assert.ok(seen >= 1);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(runs, seen);
 });
