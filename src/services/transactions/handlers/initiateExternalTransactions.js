@@ -1,7 +1,7 @@
 // File: src/services/transactions/handlers/initiateExternalTransactions.js
 "use strict";
 
-const { resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
+const { requireAccountHolderName, resolvePayoutRecipientName } = require("../../payoutRecipients/payoutRecipientName");
 const { assessFirstTransfer, isFirstTransferToRecipient, isFirstInteracTransferToRecipient } = require("../../payoutRecipients/newRecipientGuard");
 const { identityRequirement } = require("../../transferClaims/recipientIdentityRules");
 const { interacContactOf, interacRecipientOf, INTERAC_FLOWS } = require("../shared/interacContact");
@@ -26,6 +26,7 @@ const { validationService, logTransaction, logger, normCur, generateTransactionR
 const { User, Transaction } = runtime.lazyModels(["User", "Transaction"]);
 
 const { notifyTransactionEvent } = require("../transactionNotificationService");
+const { realNameOf } = require("../operationNotificationCopy");
 
 const {
   sanitize,
@@ -82,7 +83,7 @@ const {
 const { submitExternalExecution } = require("./submitExternalExecution");
 const claimService = require("../../transferClaims/claimService");
 const { claimLinkBase } = require("../../transferClaims/claimSms");
-const { assertWithdrawalToOwnPhone } = require("../withdrawOwnership");
+const { assertDepositFromOwnPhone, assertWithdrawalToOwnPhone } = require("../withdrawOwnership");
 const { assertPaymentCode } = require("../../security/paymentCode");
 const { assertTransition } = require("../../transactionStateMachine");
 const { assertRecipientAccountExists } = require("../../payoutRecipients/recipientAccountGate");
@@ -1504,6 +1505,22 @@ async function initiateInboundExternal(req, res, next) {
       toCountry,
     } = resolveCountries(body, country);
 
+    /**
+     * DÉPÔT ⇒ DEPUIS LE NUMÉRO DU COMPTE SEULEMENT (2026-12-26), avant tout prix
+     * et toute écriture. Le payeur est donc le titulaire : c'est SON nom qui part
+     * chez l'opérateur, jamais « Source externe » ni un nom reçu dans le corps.
+     */
+    const isMobileMoneyCollection = flow === INBOUND_EXTERNAL_FLOWS.MOBILEMONEY_COLLECTION_TO_PAYNOVAL;
+    assertDepositFromOwnPhone({
+      isMobileMoneyCollection,
+      payerPhone: externalSourceMeta.phoneNumber,
+      payerCountry: fromCountry || resolvedCountry,
+      user: receiverUser,
+    });
+    const payerName = isMobileMoneyCollection
+      ? requireAccountHolderName(receiverUser, "dépôt")
+      : sanitize(realNameOf(body.senderName, body.accountHolder, body.cardHolder), 100) || null;
+
     let { currencySourceISO, currencyTargetISO } = resolveCurrencies({
       body,
       normCur,
@@ -1694,12 +1711,7 @@ async function initiateInboundExternal(req, res, next) {
             sender: null,
             receiver: receiverUser._id,
 
-            senderName: sanitize(
-              body.senderName ||
-                body.accountHolder ||
-                body.cardHolder ||
-                "Source externe"
-            ),
+            senderName: payerName,
             senderEmail: null,
             nameDestinataire: receiverUser.fullName,
             recipientEmail: receiverUser.email,

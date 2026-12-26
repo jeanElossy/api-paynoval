@@ -237,6 +237,16 @@ Contrat complet : [`../docs/architecture/sandbox.md`](../docs/architecture/sandb
 - **Migration** : `npm run migrate:account-mode -- --target=test` (simulation) puis `--apply --confirm=<baseTx>,<baseUsers>`. Indispensable AVANT de servir ce code : une transaction sans `mode` ne s'enregistre plus.
 - Garde : `test/sandboxMode.test.js`.
 
+## Dépôt et retrait mobile money : le numéro du compte seulement — depuis le 2026-12-26
+
+Décision de l'utilisateur, qui remplace celle du 2026-11-04 : un dépôt vient du numéro d'inscription du compte et un retrait y va ; un autre numéro, c'est un TRANSFERT.
+
+- **Une seule règle** : `services/transactions/withdrawOwnership.js#assertOwnPhone`, appliquée par le garde de route (`requireTrustedDepositPhone`), puis par l'initiation sur le profil relu en base, avant tout prix et toute écriture. Refus `403 DEPOSIT_PHONE_NOT_OWNER` / `WITHDRAW_PHONE_NOT_OWNER`, `…_PHONE_INVALID`, `…_OWN_PHONE_UNKNOWN`.
+- **Plus de code SMS pour « prouver » un autre numéro** : `/phone-verification/status|start|verify` répondent selon la même règle, sans SMS. Le registre `TrustedDepositNumber`, `start` et `verify` du contrôleur ne servent plus (à supprimer avec l'accord de l'utilisateur).
+- **Nom envoyé à l'opérateur** : le titulaire (`requireAccountHolderName`, `409 ACCOUNT_NAME_MISSING`), jamais « Source externe » ni un nom du corps. Carte : le porteur saisi, ou rien.
+- Les participations d'INVITÉS à une cagnotte ne sont pas des dépôts : le numéro de l'invité reste accepté.
+- Garde : `test/withdrawOwnership.test.js`.
+
 ## Identité sur les routes d'argent du client — depuis le 2026-12-13
 
 `/transactions/initiate`, `/confirm` et `/cancel` : `protect` → `requireProvenUser`. Une identité seulement ASSERTÉE (jeton de service + `x-user-id`) ou un appel avec le seul jeton de service est refusé `401 USER_TOKEN_REQUIRED` : un jeton de service authentifie un SERVICE, jamais un client, et aucun service n'initie de paiement pour un client (la passerelle retransmet toujours le JWT ; le miroir du backend vise `/internal/transactions/import`). `requireTransactionEligibility` lit l'identité chez `protect` SEULEMENT (plus jamais `userId` / `senderEmail` du corps, plus de « recherche par e-mail » d'un autre compte) et ne rehausse jamais le rôle décidé par `protect`. `requireTransactionSignature` refuse une identité assertée au lieu de la dispenser. Constaté avant : avec le seul jeton de service, un paiement pouvait être initié au nom de n'importe quel compte, sans son appareil. Garde : `test/provenIdentityMoneyRoutes.test.js`.

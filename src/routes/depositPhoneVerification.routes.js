@@ -23,14 +23,43 @@ const { body, query } = require("express-validator");
 
 const { protect } = require("../middleware/authMiddleware");
 const requestValidator = require("../middleware/requestValidator");
-const {
-  status,
-  start,
-  verify,
-  list,
-} = require("../controllers/depositPhoneVerification.controller");
+const { list } = require("../controllers/depositPhoneVerification.controller");
+
+const { assertOwnPhone } = require("../services/transactions/withdrawOwnership");
+const runtime = require("../services/transactions/shared/runtime");
 
 const router = express.Router();
+
+/**
+ * SEUL LE NUMÉRO DU COMPTE (2026-12-26). Un dépôt ne peut plus venir d'un autre
+ * numéro : envoyer un code pour en prouver un ferait payer un SMS pour finir par
+ * un refus. Le numéro du compte est déjà prouvé à l'inscription, donc répondu
+ * « de confiance ». Les anciennes apps affichent ce refus tel quel.
+ */
+async function answerForAccountPhone(req, res, next) {
+  const source = req.method === "GET" ? req.query : req.body;
+
+  try {
+    // `protect` ne transporte pas le numéro : le profil est relu en base.
+    const profile = await runtime.User.findById(req.user?._id || req.user?.id)
+      .select("phone phoneNumber country selectedCountry")
+      .lean();
+    if (!profile) return res.status(401).json({ success: false, error: "Non autorisé.", code: "UNAUTHENTICATED" });
+
+    const phoneE164 = assertOwnPhone({
+      operationType: "DEPOSIT",
+      phone: source.phoneNumber,
+      country: source.country || "",
+      user: { ...profile, country: profile.country || profile.selectedCountry || "" },
+    });
+
+    return res.json({ success: true, data: { phoneE164, trusted: true, status: "trusted" } });
+  } catch (err) {
+    // Une panne reste une panne : jamais déguisée en refus.
+    if (!/^DEPOSIT_/.test(String(err?.code || ""))) return next(err);
+    return res.status(err.status).json({ success: false, error: err.message, message: err.message, code: err.code });
+  }
+}
 
 /**
  * ⚠️ SEAU PAR UTILISATEUR, PAS PAR ADRESSE IP.
@@ -88,7 +117,7 @@ router.get(
   query("phoneNumber").exists().isString().trim().isLength({ min: 4, max: 20 }),
   query("country").optional().isString().trim().isLength({ max: 4 }),
   requestValidator,
-  status
+  answerForAccountPhone
 );
 
 router.post(
@@ -99,7 +128,7 @@ router.post(
   body("country").optional().isString().trim().isLength({ max: 4 }),
   body("channel").optional().isString().trim().isIn(["sms", "whatsapp", "call"]),
   requestValidator,
-  start
+  answerForAccountPhone
 );
 
 router.post(
@@ -117,9 +146,10 @@ router.post(
   body("code").exists().isString().trim().isLength({ min: 4, max: 10 }).isNumeric(),
 
   requestValidator,
-  verify
+  answerForAccountPhone
 );
 
 router.get("/list", protect, limiteurLecture, list);
 
 module.exports = router;
+module.exports.answerForAccountPhone = answerForAccountPhone;

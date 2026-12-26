@@ -57,6 +57,20 @@ function ownAccountName(senderUser = {}) {
 }
 
 /**
+ * Nom du titulaire, exigé par l'opérateur quand l'argent quitte SON numéro
+ * (dépôt) ou y va (retrait). Absent ⇒ refus, jamais un nom inventé.
+ */
+function requireAccountHolderName(user, operationLabel) {
+  const own = ownAccountName(user);
+  if (!isUsableName(own)) {
+    throw createError(409, `Le nom du titulaire de votre compte est incomplet : ${operationLabel} impossible. Contactez le support.`, {
+      code: "ACCOUNT_NAME_MISSING",
+    });
+  }
+  return own;
+}
+
+/**
  * @param {object} p
  * @param {"WITHDRAW"|"TRANSFER"} p.operationType
  * @param {object} p.body        corps de l'initiation
@@ -64,15 +78,7 @@ function ownAccountName(senderUser = {}) {
  * @returns {string} le nom à transmettre au prestataire
  */
 function resolvePayoutRecipientName({ operationType, body = {}, senderUser = {} }) {
-  if (operationType === "WITHDRAW") {
-    const own = ownAccountName(senderUser);
-    if (!isUsableName(own)) {
-      throw createError(409, "Le nom du titulaire de votre compte est incomplet : retrait impossible. Contactez le support.", {
-        code: "ACCOUNT_NAME_MISSING",
-      });
-    }
-    return own;
-  }
+  if (operationType === "WITHDRAW") return requireAccountHolderName(senderUser, "retrait");
 
   const typed = cleanName(
     body.recipientName || body.toName || body.recipientInfo?.name || body.beneficiary?.name || ""
@@ -94,5 +100,6 @@ module.exports = {
   cleanName,
   isPlaceholder,
   isUsableName,
+  requireAccountHolderName,
   resolvePayoutRecipientName,
 };

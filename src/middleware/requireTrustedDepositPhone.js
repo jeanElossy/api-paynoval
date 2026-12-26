@@ -2,7 +2,7 @@
 
 /**
  * ============================================================================
- * BARRIÈRE : UN ENCAISSEMENT PART D'UN NUMÉRO PROUVÉ
+ * BARRIÈRE : DÉPÔT ET RETRAIT MOBILE MONEY, LE NUMÉRO DU COMPTE SEULEMENT
  * ============================================================================
  *
  * Enveloppe HTTP autour de `services/risk/depositPhoneTrust`. La décision vit
@@ -57,7 +57,7 @@ module.exports = async function requireTrustedDepositPhone(req, res, next) {
 
     return next();
   } catch (err) {
-    const statut = Number(err?.statut) || 500;
+    const statut = Number(err?.statut || err?.status) || 500;
 
     /**
      * Un 500 non identifié ne se déguise pas en refus métier : on le laisse
@@ -69,8 +69,8 @@ module.exports = async function requireTrustedDepositPhone(req, res, next) {
     return res.status(statut).json({
       success: false,
       error: err.message,
+      message: err.message,
       code: err.code,
-      ...(err.payload || {}),
     });
   }
 };
