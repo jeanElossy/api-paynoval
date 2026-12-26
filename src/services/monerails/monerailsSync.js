@@ -54,6 +54,9 @@ const MAX_PAGES = 20;
 /** Ordre regardé par son client : écart entre deux relectures, et relectures en même temps (Monerails : 100 appels / 10 s). */
 const WATCH_GAP_MS = 5000;
 const WATCH_MAX_PARALLEL = 5;
+/** Ordres récents : relus à ce rythme, jusqu'à ce que le tour périodique (30 min) prenne la suite. */
+const RECENT_EVERY_MS = 30 * 1000;
+const RECENT_WINDOW_MS = 35 * 60 * 1000;
 
 function defaultDeps() {
   const txModel = () => {
@@ -80,6 +83,21 @@ function defaultDeps() {
           ],
         })
         .sort({ _id: 1 })
+        .limit(limit)
+        .lean();
+    },
+
+    /** Ordres en cours touchés depuis `since`, les plus récents d'abord. */
+    async findRecentOrders(since, limit) {
+      return txModel()
+        .find({
+          mode: "live",
+          flow: { $in: SYNC_FLOWS },
+          status: "processing",
+          providerReference: { $nin: [null, ""] },
+          updatedAt: { $gte: new Date(since) },
+        })
+        .sort({ createdAt: -1 })
         .limit(limit)
         .lean();
     },
@@ -292,7 +310,7 @@ async function refreshWatchedOrder(tx, { deps = defaultDeps(), disabled = syncDi
     if (!hasFinalVerdict(retrieval)) return false;
 
     await deps.settle(settlementPayloadFor(tx, kind, retrieval.object));
-    logger.info?.("[monerails-sync] verdict relu pendant que le client attendait, avant tout rappel", {
+    logger.info?.("[monerails-sync] verdict relu chez Monerails, avant tout rappel", {
       transactionId,
       status: retrieval.object.status,
     });
@@ -306,6 +324,37 @@ async function refreshWatchedOrder(tx, { deps = defaultDeps(), disabled = syncDi
   } finally {
     watching -= 1;
   }
+}
+
+let recentRunning = false;
+
+/**
+ * APP FERMÉE (2026-12-26) : même relecture pour les ordres récents que personne
+ * ne regarde. Monerails n'interroge l'opérateur que lorsqu'on RELIT l'ordre
+ * (« while the collection is not final, Monerails asks the operator for news
+ * before answering ») : sans elle, un dépôt validé attendait 30 minutes.
+ *
+ * Mêmes limites que `refreshWatchedOrder` : ni renvoi, ni échec, ni alerte.
+ * Sans verrou : deux instances relisent, un seul règlement crédite.
+ */
+async function refreshRecentOrders({ deps = defaultDeps(), disabled = syncDisabledReason() } = {}) {
+  if (disabled || recentRunning) return 0;
+
+  recentRunning = true;
+  let settled = 0;
+  try {
+    const orders = await deps.findRecentOrders(deps.now() - RECENT_WINDOW_MS, DEFAULT_LIMIT);
+    for (const tx of orders) {
+      if (await refreshWatchedOrder(tx, { deps, disabled })) settled += 1;
+    }
+  } catch (err) {
+    logger.error?.("[monerails-sync] ordres récents non relus — CONSÉQUENCE : ils attendent le rappel ou le tour périodique", {
+      message: err?.message || String(err),
+    });
+  } finally {
+    recentRunning = false;
+  }
+  return settled;
 }
 
 /**
@@ -336,6 +385,8 @@ function startMonerailsSyncWorker({
   env = process.env,
   intervalMs = Number(env.MONERAILS_SYNC_INTERVAL_MS || 5 * 60 * 1000),
   runOnce = runMonerailsSyncOnce,
+  recentMs = RECENT_EVERY_MS,
+  runRecent = refreshRecentOrders,
 } = {}) {
   const reason = syncDisabledReason(env);
 
@@ -363,8 +414,11 @@ function startMonerailsSyncWorker({
   const timer = setInterval(tick, period);
   if (typeof timer.unref === "function") timer.unref();
 
+  const recentTimer = setInterval(() => runRecent(), recentMs);
+  if (typeof recentTimer.unref === "function") recentTimer.unref();
+
   logger.warn?.(
-    `[monerails-sync] reprise ACTIVE — un tour toutes les ${Math.round(period / 60000)} min. ` +
+    `[monerails-sync] reprise ACTIVE — un tour toutes les ${Math.round(period / 60000)} min, ordres récents relus toutes les ${Math.round(recentMs / 1000)} s. ` +
       "Ce worker DÉPLACE DE L'ARGENT : il règle sur relecture Monerails, renvoie un versement incertain " +
       "(même clé), réessaie une attente de liquidité 24 h puis rembourse. Interrupteur : MONERAILS_SYNC_WORKER=false."
   );
@@ -373,6 +427,7 @@ function startMonerailsSyncWorker({
     tick,
     stop() {
       clearInterval(timer);
+      clearInterval(recentTimer);
       logger.info?.("[monerails-sync] reprise arrêtée");
     },
   };
@@ -383,6 +438,7 @@ module.exports = {
   syncMonerailsOnce,
   runMonerailsSyncOnce,
   refreshWatchedOrder,
+  refreshRecentOrders,
   syncDisabledReason,
   startMonerailsSyncWorker,
 };
