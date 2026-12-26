@@ -34,7 +34,6 @@ const {
   MONERAILS_BASE_URL,
   KEY_MODES,
   TEST_PHONE_NUMBERS,
-  REAL_PHONE_IN_TEST,
   checkKeyForEnvironment,
   classifyResponse,
   OUTCOMES,
@@ -132,8 +131,7 @@ function describeMonerails(env = process.env) {
     testPhones:
       cfg.keyCheck.keyMode === KEY_MODES.TEST
         ? `numéros de TEST envoyés à la place des vrais (${Object.keys(TEST_PHONE_NUMBERS).join(", ")}), ` +
-          `résultat joué : ${cfg.testPhoneResult === "failure" ? "ÉCHEC" : "réussi"} ; ` +
-          `vrai numéro vers le simulateur : ${REAL_PHONE_IN_TEST.join(", ")} — aucun argent réel ne bouge`
+          `résultat joué : ${cfg.testPhoneResult === "failure" ? "ÉCHEC" : "réussi"} — aucun argent réel ne bouge`
         : null,
   };
 }

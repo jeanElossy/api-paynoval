@@ -12,7 +12,7 @@ const assert = require("node:assert/strict");
 const { createMonerailsAdapter } = require("../../src/providers/mobilemoney/monerailsAdapter");
 const { getMonerailsClient } = require("../../src/providers/monerails/monerailsClient");
 
-const { REAL_PHONE_IN_TEST, TEST_PHONE_NUMBERS } = require("../../src/providers/monerails/monerailsRules");
+const { TEST_PHONE_NUMBERS } = require("../../src/providers/monerails/monerailsRules");
 const { COUNTRY_RULES } = require("../../src/services/transactions/handlers/corridorValidation");
 const { COUNTRY_DIAL } = require("../../src/utils/phone");
 
@@ -95,9 +95,26 @@ test("un numéro de test saisi tel quel ne change pas", async () => {
   assert.equal((await send(TEST, "collect", deposit("CI", "+2252100000003"))).phone, "2252100000003");
 });
 
-test("⚠️ chaque pays de l'app est traité : numéro de test, ou vrai numéro accepté par le simulateur", () => {
-  const handled = [...Object.keys(TEST_PHONE_NUMBERS), ...REAL_PHONE_IN_TEST];
-  assert.deepEqual(handled.sort(), SERVED.map((rule) => rule.iso).sort());
+test("⚠️ chaque pays de l'app a son numéro de test : un vrai numéro y serait refusé", () => {
+  assert.deepEqual(Object.keys(TEST_PHONE_NUMBERS).sort(), SERVED.map((rule) => rule.iso).sort());
+});
+
+test("les cinq pays confirmés par Monerails : numéro réussi, puis numéro échoué", async () => {
+  const confirmed = {
+    SN: ["221700000001", "221700000003"],
+    BJ: ["22900000001", "22900000003"],
+    TG: ["22800000001", "22800000003"],
+    BF: ["22660000001", "22660000003"],
+    GW: ["245000000001", "245000000003"],
+  };
+  for (const [iso, [success, failure]] of Object.entries(confirmed)) {
+    const operator = SERVED.find((rule) => rule.iso === iso).mobileOperators[0];
+    const order = payout(iso, localPhone(iso), operator);
+    const sent = await send(TEST, "payout", order);
+    assert.equal(sent.result.ok, true, iso);
+    assert.equal(sent.phone, success, iso);
+    assert.equal((await send({ ...TEST, MONERAILS_TEST_PHONE_RESULT: "failure" }, "payout", order)).phone, failure, iso);
+  }
 });
 
 test("tous les pays et tous leurs opérateurs : le bon numéro en test, le vrai en production", async () => {
@@ -105,8 +122,7 @@ test("tous les pays et tous leurs opérateurs : le bon numéro en test, le vrai 
     const real = localPhone(iso);
     for (const operator of mobileOperators) {
       const order = payout(iso, real, operator);
-      const expected = TEST_PHONE_NUMBERS[iso]?.success || real.slice(1);
-      assert.equal((await send(TEST, "payout", order)).phone, expected, `${iso} ${operator}`);
+      assert.equal((await send(TEST, "payout", order)).phone, TEST_PHONE_NUMBERS[iso].success, `${iso} ${operator}`);
       assert.equal((await send(LIVE, "payout", order)).phone, real.slice(1), `${iso} ${operator} en production`);
     }
   }
