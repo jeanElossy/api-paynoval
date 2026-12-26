@@ -52,6 +52,7 @@ const {
   instrumentOf,
   methodLabel,
   methodPhraseFr,
+  realNameOf,
   moneyOf,
   operationOf,
   resolveNotificationParties,
@@ -259,17 +260,24 @@ function buildMessages(status, ctx) {
   const senderPretty = formatAmount(senderAmount, senderCurrency);
   const receiverPretty = formatAmount(receiverAmount, receiverCurrency);
 
+  /**
+   * SANS NOM, LA PHRASE SE PASSE DU NOM (2026-12-26). « vers Destinataire » et
+   * « de Expéditeur » s'affichaient dans la push, l'app et l'e-mail.
+   */
+  const to = receiverName ? ` vers ${receiverName}` : "";
+  const from = senderName ? ` de ${senderName}` : "";
+
   if (status === "initiated") {
     return {
       sender: {
         type: "transaction_initiated",
         title: "Transfert initié",
-        message: `Votre transfert de ${senderPretty} vers ${receiverName} a été initié. Référence: ${reference}.`,
+        message: `Votre transfert de ${senderPretty}${to} a été initié. Référence: ${reference}.`,
       },
       receiver: {
         type: "transaction_initiated",
         title: "Transfert en attente",
-        message: `Un transfert de ${receiverPretty} de ${senderName} vous attend. Référence: ${reference}.`,
+        message: `Un transfert de ${receiverPretty}${from} vous attend. Référence: ${reference}.`,
       },
     };
   }
@@ -279,12 +287,12 @@ function buildMessages(status, ctx) {
       sender: {
         type: "transaction_confirmed",
         title: "Transfert confirmé",
-        message: `Votre transfert de ${senderPretty} vers ${receiverName} a été confirmé. Référence: ${reference}.`,
+        message: `Votre transfert de ${senderPretty}${to} a été confirmé. Référence: ${reference}.`,
       },
       receiver: {
         type: "transaction_confirmed",
         title: "Fonds reçus",
-        message: `Vous avez reçu ${receiverPretty} de ${senderName}. Référence: ${reference}.`,
+        message: `Vous avez reçu ${receiverPretty}${from}. Référence: ${reference}.`,
       },
     };
   }
@@ -294,12 +302,12 @@ function buildMessages(status, ctx) {
       sender: {
         type: "transaction_refunded",
         title: "Transfert remboursé",
-        message: `Votre transfert de ${senderPretty} vers ${receiverName} vous a été remboursé en totalité. Référence: ${reference}.`,
+        message: `Votre transfert de ${senderPretty}${to} vous a été remboursé en totalité. Référence: ${reference}.`,
       },
       receiver: {
         type: "transaction_refunded",
         title: "Transfert repris",
-        message: `Le transfert de ${receiverPretty} reçu de ${senderName} a été repris par PayNoval et rendu à l'expéditeur. Référence: ${reference}.`,
+        message: `Le transfert de ${receiverPretty}${senderName ? ` reçu de ${senderName}` : ""} a été repris par PayNoval et ${senderName ? `rendu à ${senderName}` : "remboursé"}. Référence: ${reference}.`,
       },
     };
   }
@@ -309,12 +317,12 @@ function buildMessages(status, ctx) {
       sender: {
         type: "transaction_cancelled",
         title: "Transfert annulé",
-        message: `Votre transfert de ${senderPretty} vers ${receiverName} a été annulé. Référence: ${reference}.`,
+        message: `Votre transfert de ${senderPretty}${to} a été annulé. Référence: ${reference}.`,
       },
       receiver: {
         type: "transaction_cancelled",
         title: "Transfert annulé",
-        message: `Le transfert de ${senderName} vers vous a été annulé. Référence: ${reference}.`,
+        message: `Le transfert${from} vers vous a été annulé. Référence: ${reference}.`,
       },
     };
   }
@@ -329,12 +337,12 @@ function buildMessages(status, ctx) {
       sender: {
         type: "transaction_review_approved",
         title: "Transfert validé",
-        message: `Votre transfert de ${senderPretty} vers ${receiverName} est validé : le destinataire peut maintenant le confirmer. Référence: ${reference}.`,
+        message: `Votre transfert de ${senderPretty}${to} est validé${receiverName ? ` : ${receiverName} peut maintenant le confirmer` : ""}. Référence: ${reference}.`,
       },
       receiver: {
         type: "transaction_review_approved",
         title: "Transfert en attente",
-        message: `Un transfert de ${receiverPretty} de ${senderName} vous attend. Référence: ${reference}.`,
+        message: `Un transfert de ${receiverPretty}${from} vous attend. Référence: ${reference}.`,
       },
     };
   }
@@ -343,8 +351,8 @@ function buildMessages(status, ctx) {
     return {
       sender: {
         type: "transaction_claim_locked",
-        title: "Lien du destinataire bloqué",
-        message: `Trop d'essais incorrects sur le lien de votre transfert de ${senderPretty}. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
+        title: "Lien de transfert bloqué",
+        message: `Trop d'essais incorrects sur le lien de votre transfert de ${senderPretty}${to}. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
       },
       receiver: null,
     };
@@ -360,8 +368,8 @@ function buildMessages(status, ctx) {
     return {
       sender: {
         type: "transaction_claim_rejected",
-        title: "Destinataire non confirmé",
-        message: `Le destinataire de votre transfert de ${senderPretty} n'a pas pu confirmer son identité. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
+        title: "Identité non confirmée",
+        message: `${receiverName ? `${receiverName} n'a pas pu confirmer son identité` : "L'identité n'a pas pu être confirmée"} pour recevoir votre transfert de ${senderPretty}. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
       },
       receiver: null,
     };
@@ -372,7 +380,7 @@ function buildMessages(status, ctx) {
       sender: {
         type: "transaction_locked",
         title: "Transfert bloqué",
-        message: `Trop de réponses incorrectes à la question de sécurité de votre transfert de ${senderPretty} vers ${receiverName} : il est temporairement bloqué. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
+        message: `Trop de réponses incorrectes à la question de sécurité de votre transfert de ${senderPretty}${to} : il est temporairement bloqué. Les fonds restent réservés : vous pouvez l'annuler. Référence: ${reference}.`,
       },
       receiver: null,
     };
@@ -390,6 +398,15 @@ function buildMessages(status, ctx) {
       message: `La transaction ${reference} a changé de statut: ${status}.`,
     },
   };
+}
+
+/**
+ * Nom du bénéficiaire d'un transfert : celui du compte, sinon celui figé sur la
+ * transaction. Un événement adressé à l'expéditeur seul ne charge PAS le compte
+ * du bénéficiaire : sans ce repli, son nom manquait partout (2026-12-26).
+ */
+function receiverNameOf(tx, receiver) {
+  return realNameOf(receiver?.fullName, beneficiaryNameOf(tx));
 }
 
 function buildNotificationData(tx, status, amount, currency, sender, receiver, options = {}) {
@@ -433,8 +450,8 @@ function buildNotificationData(tx, status, amount, currency, sender, receiver, o
      * l'expéditeur. Le backend retrouve l'adresse de chacun par son identifiant
      * pour l'envoi ; ici, nom seulement (vide s'il manque).
      */
-    senderName: sender?.fullName || "",
-    receiverName: receiver?.fullName || "",
+    senderName: realNameOf(sender?.fullName),
+    receiverName: receiverNameOf(tx, receiver),
     dateIso: buildTxDateIso(tx),
     flow: tx?.flow || tx?.txType || "PAYNOVAL_INTERNAL_TRANSFER",
 
@@ -796,6 +813,7 @@ async function notifyHolder({ tx, status, role, sessOpts, scope }) {
       money.cancellationFee !== null && sourceCurrency
         ? formatAmount(money.cancellationFee, sourceCurrency)
         : "",
+    recipientName: operation === "TRANSFER" ? beneficiaryNameOf(tx) : "",
     // En revue, le lien n'est PAS parti : ne pas annoncer le contraire.
     awaitingClaim:
       String(tx?.providerStatus || "") === "AWAITING_RECIPIENT_CLAIM" &&
@@ -1016,8 +1034,8 @@ async function notifyTransactionEvent(
     const receiverAmount = buildReceiverAmount(tx);
 
     const messages = buildMessages(status, {
-      senderName: sender.fullName || "Expéditeur",
-      receiverName: receiver.fullName || "Destinataire",
+      senderName: realNameOf(sender.fullName),
+      receiverName: receiverNameOf(tx, receiver),
       senderAmount,
       receiverAmount,
       senderCurrency,
@@ -1075,7 +1093,7 @@ async function notifyTransactionEvent(
        * premier niveau, et ce repli l'aurait fait passer au second. Nom absent ⇒
        * chaîne vide : le gabarit sait l'afficher sans nom.
        */
-      recipientName: receiver.fullName || "",
+      recipientName: receiverNameOf(tx, receiver),
       transactionId: tx?._id?.toString?.() || "",
       reference: tx?.reference || "",
     };
@@ -1084,7 +1102,7 @@ async function notifyTransactionEvent(
       firstName: firstNameOf(receiver),
       amount: receiverAmount,
       currency: receiverCurrency,
-      senderName: sender.fullName || "",
+      senderName: realNameOf(sender.fullName),
       transactionId: tx?._id?.toString?.() || "",
       reference: tx?.reference || "",
     };
