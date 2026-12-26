@@ -35,6 +35,8 @@ const {
   SYNC_FLOWS,
   UNSENT_PROVIDER_STATUSES,
   classifyCandidate,
+  watchedOrderKind,
+  hasFinalVerdict,
   decideSyncAction,
   settlementPayloadFor,
   failurePayloadFor,
@@ -49,6 +51,9 @@ const JOB_NAME = "monerails-sync";
 /** Transactions lues par page, et pages par tour. */
 const DEFAULT_LIMIT = 100;
 const MAX_PAGES = 20;
+/** Ordre regardé par son client : écart entre deux relectures, et relectures en même temps (Monerails : 100 appels / 10 s). */
+const WATCH_GAP_MS = 5000;
+const WATCH_MAX_PARALLEL = 5;
 
 function defaultDeps() {
   const txModel = () => {
@@ -257,6 +262,52 @@ async function runMonerailsSyncOnce(options = {}) {
   );
 }
 
+/** Dernière relecture de chaque ordre regardé, dans ce processus. */
+const watchedAt = new Map();
+let watching = 0;
+
+/**
+ * LE CLIENT ATTEND SON RÉSULTAT (2026-12-26) : il regarde son opération, on
+ * demande le verdict à Monerails au lieu d'attendre seulement leur rappel
+ * (Stripe : relire l'objet au retour du client, en plus du webhook). Un rappel
+ * absent laissait un dépôt validé « en attente » pendant 30 minutes.
+ *
+ * Ne RÈGLE que sur un verdict final relu, par le moteur unique : si le rappel
+ * arrive au même moment, un seul des deux crédite. Ne renvoie rien, n'échoue
+ * rien de lui-même, ne lève jamais.
+ */
+async function refreshWatchedOrder(tx, { deps = defaultDeps(), disabled = syncDisabledReason() } = {}) {
+  const kind = disabled ? null : watchedOrderKind(tx);
+  if (!kind || watching >= WATCH_MAX_PARALLEL) return false;
+
+  const transactionId = String(tx._id);
+  const now = deps.now();
+  for (const [id, at] of watchedAt) if (now - at >= WATCH_GAP_MS) watchedAt.delete(id);
+  if (watchedAt.has(transactionId)) return false;
+  watchedAt.set(transactionId, now);
+
+  watching += 1;
+  try {
+    const retrieval = await deps.retrieve({ kind, providerReference: tx.providerReference });
+    if (!hasFinalVerdict(retrieval)) return false;
+
+    await deps.settle(settlementPayloadFor(tx, kind, retrieval.object));
+    logger.info?.("[monerails-sync] verdict relu pendant que le client attendait, avant tout rappel", {
+      transactionId,
+      status: retrieval.object.status,
+    });
+    return true;
+  } catch (err) {
+    logger.error?.("[monerails-sync] relecture d'un ordre regardé échouée", {
+      transactionId,
+      message: err?.message || String(err),
+    });
+    return false;
+  } finally {
+    watching -= 1;
+  }
+}
+
 /**
  * Pourquoi la reprise ne tourne-t-elle pas ? `null` si elle doit tourner.
  * Pur : lu par le démarrage et par les tests.
@@ -331,6 +382,7 @@ module.exports = {
   JOB_NAME,
   syncMonerailsOnce,
   runMonerailsSyncOnce,
+  refreshWatchedOrder,
   syncDisabledReason,
   startMonerailsSyncWorker,
 };

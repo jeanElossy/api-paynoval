@@ -27,7 +27,7 @@ const {
   settlementPayloadFor,
   failurePayloadFor,
 } = require("../../src/services/monerails/monerailsSyncRules");
-const { syncMonerailsOnce, syncDisabledReason } = require("../../src/services/monerails/monerailsSync");
+const { syncMonerailsOnce, syncDisabledReason, refreshWatchedOrder } = require("../../src/services/monerails/monerailsSync");
 
 const T0 = Date.parse("2026-12-14T10:00:00Z");
 const MIN = 60 * 1000;
@@ -317,4 +317,97 @@ test("les ordres au-delà de la première page sont relus aussi", async () => {
 
   assert.equal(bilan.settled, 5);
   assert.deepEqual(calls.settle.map((s) => s.transactionId), ["t0", "t1", "t2", "t3", "t4"]);
+});
+
+/* ── Ordre regardé par son client (2026-12-26) ────────────────────────────── */
+
+const depositTx = (id, over = {}) => ({
+  _id: id,
+  reference: `PNV-${id}`,
+  flow: "MOBILEMONEY_COLLECTION_TO_PAYNOVAL",
+  mode: "live",
+  status: "processing",
+  providerReference: "col_1",
+  providerStatus: "requires_otp",
+  metadata: { execution: { submittedAt: new Date(T0).toISOString(), providerResponse: {} } },
+  ...over,
+});
+
+function watcher(retrieval) {
+  const state = { now: T0, reads: 0, settled: [] };
+  const deps = {
+    now: () => state.now,
+    retrieve: async (args) => {
+      state.reads += 1;
+      state.asked = args;
+      return typeof retrieval === "function" ? retrieval() : retrieval;
+    },
+    settle: async (payload) => state.settled.push(payload),
+  };
+  return { state, watch: (tx, options = {}) => refreshWatchedOrder(tx, { deps, disabled: null, ...options }) };
+}
+
+test("⚠️ dépôt validé, aucun rappel : réglé dès que le client le regarde, par le moteur unique", async () => {
+  const { state, watch } = watcher(found("succeeded", "completed", { id: "col_1", amount: 10000 }));
+  const tx = depositTx("w1");
+  assert.equal(await watch(tx), true);
+  assert.deepEqual(state.asked, { kind: "collection", providerReference: "col_1" });
+  assert.equal(state.settled.length, 1);
+  assert.equal(state.settled[0].amountVerified, true, "montant relu, contrôlé par l'identité du règlement");
+  assert.equal(state.settled[0].eventId, "monerails-sync:col_1:succeeded", "même événement que le tour périodique");
+});
+
+test("ordre regardé : aucun verdict final ⇒ rien n'est écrit", async () => {
+  for (const [i, reply] of [
+    found("processing", "processing"),
+    found("requires_otp", "processing"),
+    { outcome: "uncertain" },
+    { outcome: "refused" },
+    notFound,
+    { outcome: "ok", found: true, multiple: true, objects: [] },
+  ].entries()) {
+    const { state, watch } = watcher(reply);
+    assert.equal(await watch(depositTx(`v${i}`)), false);
+    assert.deepEqual(state.settled, []);
+  }
+});
+
+test("ordre regardé : une relecture au plus toutes les 5 s, et une panne ne remonte jamais", async () => {
+  const { state, watch } = watcher(found("processing", "processing"));
+  const tx = depositTx("g1");
+  await Promise.all([watch(tx), watch(tx), watch(tx)]);
+  assert.equal(state.reads, 1);
+  state.now += 5000;
+  await watch(tx);
+  assert.equal(state.reads, 2);
+
+  const broken = watcher(() => { throw new Error("réseau"); });
+  assert.equal(await broken.watch(depositTx("g2")), false);
+});
+
+test("ordre regardé : cinq relectures en même temps au plus", async () => {
+  const release = [];
+  const { state, watch } = watcher(() => new Promise((resolve) => release.push(() => resolve({ outcome: "uncertain" }))));
+  const all = Array.from({ length: 8 }, (_, i) => watch(depositTx(`p${i}`)));
+  assert.equal(state.reads, 5);
+  release.forEach((go) => go());
+  await Promise.all(all);
+});
+
+test("jamais relu : simulation, opération finie, envoi incertain ou en cours, attente de solde, transfert interne, reprise éteinte", async () => {
+  const { state, watch } = watcher(found("succeeded", "completed"));
+  const execution = (extra) => ({ metadata: { execution: { submittedAt: T0, ...extra } } });
+  for (const [i, over] of [
+    { mode: "sandbox" },
+    { status: "confirmed" },
+    { providerReference: null },
+    execution({ inFlight: true }),
+    execution({ providerResponse: { liquidityHold: true } }),
+    { providerStatus: "AWAITING_RECIPIENT_CLAIM" },
+    { flow: "PAYNOVAL_INTERNAL_TRANSFER" },
+  ].entries()) {
+    assert.equal(await watch(depositTx(`n${i}`, over)), false, JSON.stringify(over));
+  }
+  assert.equal(await watch(depositTx("off"), { disabled: "MONERAILS_SYNC_WORKER=false" }), false);
+  assert.equal(state.reads, 0);
 });

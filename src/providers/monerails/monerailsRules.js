@@ -744,6 +744,19 @@ function sanitizeCollectionNextAction(nextAction, { redirectHosts = [] } = {}) {
   return null;
 }
 
+/**
+ * Site d'une page d'opérateur REFUSÉE, pour le journal ; `null` si rien n'a été
+ * refusé. Le site seul : le reste de l'adresse vaut autorisation de paiement.
+ */
+function refusedRedirectHost(nextAction, options) {
+  if (sanitizeCollectionNextAction(nextAction, options)?.type !== "mobile_money_redirect_unavailable") return null;
+  try {
+    return new URL(String(nextAction.url)).hostname || "illisible";
+  } catch (_e) {
+    return "illisible";
+  }
+}
+
 /** Code saisi par le payeur : 4 à 8 chiffres (documentation `authorize`). */
 function requireOtp(otp) {
   const value = String(otp || "").trim();
@@ -786,5 +799,6 @@ module.exports = {
   parseSignatureHeader,
   verifyWebhookSignature,
   sanitizeCollectionNextAction,
+  refusedRedirectHost,
   requireOtp,
 };

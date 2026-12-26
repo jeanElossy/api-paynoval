@@ -496,3 +496,47 @@ test("402 recipient_invalid : refus DÉFINITIF (fonds rendables), jamais une att
   // 503 provider_insufficient_funds : issue inconnue (5xx non mémorisé), relue par la reprise.
   assert.equal(classifyResponse({ status: 503, errorCode: "provider_insufficient_funds" }), OUTCOMES.UNCERTAIN);
 });
+
+/* Page de l'opérateur (2026-12-26) : un dépôt Wave restait bloqué sans que rien ne le dise. */
+const PAGE = { type: "redirect", url: "https://pay.example.test/c/SECRET-SESSION?token=SECRET" };
+
+function collectWith(nextAction, cfg) {
+  const logs = [];
+  const log = (message, context) => logs.push({ message, context });
+  const data = { id: "col_1", status: "pending", livemode: false, client_reference: "PNV-PAGE1", next_action: nextAction };
+  const reply = { outcome: OUTCOMES.OK, status: 201, data };
+  const adapter = createMonerailsAdapter({
+    getClient: () => ({ client: fakeClient({ createCollection: reply, authorizeCollection: reply }).client, cfg: baseConfig(cfg) }),
+    logger: { info() {}, warn() {}, error: log },
+  });
+  const order = { txReference: "PNV-PAGE1", amount: 10000, currency: "XOF", country: "CI", operator: "wave", sender: { phone: "+2250700000001", name: "Awa Test" } };
+  return { adapter, logs, order };
+}
+
+test("page d'opérateur refusée : le journal nomme le SITE et la conséquence, jamais l'adresse complète", async () => {
+  const { adapter, logs, order } = collectWith(PAGE);
+  const result = await adapter.collect(order);
+  assert.deepEqual(result.nextAction, { type: "mobile_money_redirect_unavailable" });
+  assert.equal(logs.length, 1);
+  assert.match(logs[0].message, /REFUSÉE — CONSÉQUENCE[\s\S]*MONERAILS_REDIRECT_HOSTS/);
+  assert.deepEqual(logs[0].context, { reference: "PNV-PAGE1", site: "pay.example.test" });
+  assert.doesNotMatch(JSON.stringify(logs), /SECRET/);
+});
+
+test("page refusée après un code, ou adresse illisible : dit aussi", async () => {
+  const after = collectWith(PAGE);
+  await after.adapter.authorizeCollection({ providerReference: "col_1", otp: "482913" });
+  assert.equal(after.logs[0].context.site, "pay.example.test");
+
+  const broken = collectWith({ type: "redirect", url: "pas une adresse" });
+  await broken.adapter.collect(broken.order);
+  assert.equal(broken.logs[0].context.site, "illisible");
+});
+
+test("page autorisée, ou aucune page : rien au journal", async () => {
+  const open = collectWith(PAGE, { redirectHosts: ["pay.example.test"] });
+  assert.equal((await open.adapter.collect(open.order)).nextAction.url, PAGE.url);
+  const approval = collectWith({ type: "customer_approval" });
+  await approval.adapter.collect(approval.order);
+  assert.deepEqual([...open.logs, ...approval.logs], []);
+});

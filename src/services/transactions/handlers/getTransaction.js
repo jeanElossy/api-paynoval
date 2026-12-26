@@ -47,6 +47,9 @@ async function getTransactionController(req, res, next) {
       return res.status(404).json({ success: false, message: "Transaction non trouvée" });
     }
 
+    // Le client attend un verdict : relu chez le prestataire SANS retarder la réponse, vu à la lecture suivante.
+    require("../../monerails/monerailsSync").refreshWatchedOrder(txDoc);
+
     return res.status(200).json({ success: true, data: toClientTransaction(tx) });
   } catch (err) {
     next(err);
