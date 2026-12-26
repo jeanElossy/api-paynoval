@@ -42,8 +42,13 @@ function ClaimModel() {
   return require("../../models/TransferClaim")(runtime.txConn);
 }
 
+/**
+ * Refus destiné au client : phrase et code viennent de listes fermées. `expose`
+ * est posé car `http-errors` cache toute erreur 5xx, et `errorHandler` retirait
+ * alors le code : l'app ne pouvait pas dire que le SMS avait échoué (2026-12-26).
+ */
 function claimError(code, extra = {}) {
-  return createError(CLAIM_HTTP_STATUS[code] || 400, CLAIM_MESSAGES[code] || code, { code, ...extra });
+  return createError(CLAIM_HTTP_STATUS[code] || 400, CLAIM_MESSAGES[code] || code, { code, expose: true, ...extra });
 }
 
 const TX_FIELDS =
@@ -509,6 +514,18 @@ async function sandboxAnswerAsRecipient({ transactionId, senderId, answer, now =
   return claim({ token, answer, code, now });
 }
 
+/** Notre panne ne coûte pas un renvoi au client ; l'écart d'une minute demeure. */
+async function giveBackResend(doc) {
+  try {
+    await ClaimModel().updateOne({ _id: doc._id, linkResendCount: { $gt: 0 } }, { $inc: { linkResendCount: -1 } });
+  } catch (err) {
+    logger.error("[claim] renvoi non rendu — CONSÉQUENCE : l'expéditeur perd un essai pour une panne qui n'est pas la sienne", {
+      claimId: String(doc._id),
+      message: err?.message,
+    });
+  }
+}
+
 /**
  * RENVOI DU LIEN PAR L'EXPÉDITEUR (2026-12-16). Défaut corrigé : en réel, un
  * SMS du lien qui échouait à l'initiation ne pouvait JAMAIS être renvoyé (seule
@@ -552,7 +569,10 @@ async function resendClaimLink({ transactionId, senderId, now = Date.now() }) {
     recipientPhoneE164: doc.recipientPhoneE164,
     senderName: tx?.senderName || "",
   });
-  if (!out?.sent && doc.mode !== "sandbox") throw claimError("LINK_SMS_FAILED");
+  if (!out?.sent && doc.mode !== "sandbox") {
+    if (rules.smsSurelyNotSent(out?.reason)) await giveBackResend(doc);
+    throw claimError("LINK_SMS_FAILED");
+  }
 
   return {
     sent: out?.sent === true,
