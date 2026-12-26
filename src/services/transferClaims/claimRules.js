@@ -192,6 +192,19 @@ const CLAIM_HTTP_STATUS = Object.freeze({
   IDENTITY_REJECTED: 423,
 });
 
+/**
+ * Le SMS n'est-il CERTAINEMENT pas parti ? Refus formel seulement (réglage
+ * absent, numéro refusé, code d'erreur de l'opérateur). Un délai dépassé, une
+ * demande déjà en cours (408, 409) ou une panne en route reste un doute : le SMS
+ * a pu partir.
+ */
+const SMS_REFUSALS =
+  /^(TWILIO_\d+|TWILIO_NOT_CONFIGURED|TWILIO_SENDER_MISSING|TWILIO_CLIENT_INIT_FAILED|INVALID_[A-Z_]+|SANDBOX_[A-Z_]+|CLAIM_SMS_UNCONFIGURED|CLAIM_LINK_BASE_URL_MISSING|CLAIM_SMS_HTTP_4(?!0[89])\d\d)$/;
+
+function smsSurelyNotSent(reason) {
+  return SMS_REFUSALS.test(String(reason || ""));
+}
+
 /** Au-delà, un lien sans trace d'envoi est tenu pour non parti. */
 const LINK_SMS_GRACE_MS = 60 * 1000;
 
@@ -215,6 +228,7 @@ module.exports = {
   LINK_SMS_GRACE_MS,
   MAX_LINK_RESENDS,
   LINK_RESEND_COOLDOWN_MS,
+  smsSurelyNotSent,
   linkResendBlocker,
   MAX_FAILED_ATTEMPTS,
   OTP_TTL_MS,
