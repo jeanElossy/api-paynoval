@@ -50,7 +50,13 @@ async function getTransactionController(req, res, next) {
     // Le client attend un verdict : relu chez le prestataire SANS retarder la réponse, vu à la lecture suivante.
     require("../../monerails/monerailsSync").refreshWatchedOrder(txDoc);
 
-    return res.status(200).json({ success: true, data: toClientTransaction(tx) });
+    // L'expéditeur seul : le SMS du lien est-il parti ? Sinon l'app propose de le renvoyer.
+    const claimLink = isSender ? await require("../../transferClaims/claimService").claimLinkFor(txDoc) : null;
+
+    return res.status(200).json({
+      success: true,
+      data: { ...toClientTransaction(tx), ...(claimLink ? { claimLink } : {}) },
+    });
   } catch (err) {
     next(err);
   }

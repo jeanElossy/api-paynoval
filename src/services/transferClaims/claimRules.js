@@ -192,7 +192,27 @@ const CLAIM_HTTP_STATUS = Object.freeze({
   IDENTITY_REJECTED: 423,
 });
 
+/** Au-delà, un lien sans trace d'envoi est tenu pour non parti. */
+const LINK_SMS_GRACE_MS = 60 * 1000;
+
+/**
+ * Ce que l'EXPÉDITEUR doit savoir du lien : `sent` vrai, faux, ou `null` tant
+ * que l'envoi est en cours. Jamais le numéro entier.
+ */
+function claimLinkView({ claim, now = Date.now() }) {
+  if (!claim || claim.mode === "sandbox" || claim.status !== CLAIM_STATUSES.OPEN) return null;
+  const age = now - new Date(claim.createdAt || 0).getTime();
+  const failed = Boolean(claim.linkSmsFailedAt) || (!claim.linkSmsSentAt && age > LINK_SMS_GRACE_MS);
+  return {
+    sent: failed ? false : claim.linkSmsSentAt ? true : null,
+    phoneLast4: claim.recipientPhoneLast4 || null,
+    resendsLeft: Math.max(0, MAX_LINK_RESENDS - Number(claim.linkResendCount || 0)),
+  };
+}
+
 module.exports = {
+  claimLinkView,
+  LINK_SMS_GRACE_MS,
   MAX_LINK_RESENDS,
   LINK_RESEND_COOLDOWN_MS,
   linkResendBlocker,

@@ -62,6 +62,8 @@ const schema = new mongoose.Schema(
     sandboxOtp: { type: String, default: null, select: false },
 
     linkSmsSentAt: { type: Date, default: null },
+    // Dernier envoi en échec : le destinataire n'a AUCUN lien valable (2026-12-26).
+    linkSmsFailedAt: { type: Date, default: null },
     // Renvois du lien par l'expéditeur (2026-12-16) : compteur et horodatage.
     linkResendCount: { type: Number, default: 0, min: 0 },
     linkLastResentAt: { type: Date, default: null },
