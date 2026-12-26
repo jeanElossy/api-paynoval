@@ -119,6 +119,42 @@ async function createClaim({ tx, recipientPhoneE164, session = null, identity = 
   return token;
 }
 
+/**
+ * L'échec est GARDÉ : l'expéditeur le voit et renvoie le lien. Un renvoi raté
+ * efface aussi l'ancien « envoyé », car son lien vient d'être remplacé.
+ */
+async function markLinkNotSent(transactionId) {
+  try {
+    await ClaimModel().updateOne(
+      { transaction: transactionId },
+      { $set: { linkSmsSentAt: null, linkSmsFailedAt: new Date() } }
+    );
+  } catch (err) {
+    logger.error("[claim] échec du lien non enregistré — CONSÉQUENCE : l'expéditeur ne sera pas prévenu", {
+      transactionId: String(transactionId),
+      message: err?.message,
+    });
+  }
+}
+
+/**
+ * État du lien pour l'expéditeur d'un transfert en attente, sinon `null`.
+ * Ne lève jamais : lire une transaction ne dépend pas de cette information.
+ */
+async function claimLinkFor(tx) {
+  if (tx?.status !== "pending" || tx?.providerStatus !== "AWAITING_RECIPIENT_CLAIM") return null;
+  try {
+    const claim = await ClaimModel().findOne({ transaction: tx._id, sender: tx.sender }).lean();
+    return rules.claimLinkView({ claim });
+  } catch (err) {
+    logger.error("[claim] état du lien illisible — CONSÉQUENCE : l'expéditeur ne sait pas si le SMS est parti", {
+      transactionId: String(tx._id),
+      message: err?.message,
+    });
+    return null;
+  }
+}
+
 /** Envoie le lien après le commit. Un échec est journalisé : l'expéditeur peut le renvoyer. */
 async function sendLinkAfterCommit({ tx, token, recipientPhoneE164, senderName }) {
   try {
@@ -130,7 +166,7 @@ async function sendLinkAfterCommit({ tx, token, recipientPhoneE164, senderName }
       amountLabel: `${decToNumber(tx.amountTarget) ?? ""} ${tx.currencyTarget || tx.localCurrencySymbol || ""}`.trim(),
     });
     if (out?.sent) {
-      await ClaimModel().updateOne({ transaction: tx._id }, { $set: { linkSmsSentAt: new Date() } });
+      await ClaimModel().updateOne({ transaction: tx._id }, { $set: { linkSmsSentAt: new Date(), linkSmsFailedAt: null } });
     }
     return out;
   } catch (err) {
@@ -139,6 +175,7 @@ async function sendLinkAfterCommit({ tx, token, recipientPhoneE164, senderName }
       errorCode: err?.code,
       consequence: "le destinataire ne peut pas réclamer tant que le lien n'est pas renvoyé",
     });
+    await markLinkNotSent(tx._id);
     return { sent: false, reason: err?.code || "SMS_FAILED" };
   }
 }
@@ -710,6 +747,7 @@ module.exports = {
   completeIdentity,
   identityConfigured,
   sendLinkAfterCommit,
+  claimLinkFor,
   extendClaimAfterReview,
   sendLinkAfterReview,
   inspect,
