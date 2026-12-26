@@ -502,23 +502,24 @@ const PAGE = { type: "redirect", url: "https://pay.example.test/c/SECRET-SESSION
 
 function collectWith(nextAction, cfg) {
   const logs = [];
-  const log = (message, context) => logs.push({ message, context });
+  const log = (level) => (message, context) => logs.push({ level, message, context });
   const data = { id: "col_1", status: "pending", livemode: false, client_reference: "PNV-PAGE1", next_action: nextAction };
   const reply = { outcome: OUTCOMES.OK, status: 201, data };
   const adapter = createMonerailsAdapter({
     getClient: () => ({ client: fakeClient({ createCollection: reply, authorizeCollection: reply }).client, cfg: baseConfig(cfg) }),
-    logger: { info() {}, warn() {}, error: log },
+    logger: { info: log("info"), warn: log("warn"), error: log("error") },
   });
   const order = { txReference: "PNV-PAGE1", amount: 10000, currency: "XOF", country: "CI", operator: "wave", sender: { phone: "+2250700000001", name: "Awa Test" } };
   return { adapter, logs, order };
 }
 
-test("page d'opérateur refusée : le journal nomme le SITE et la conséquence, jamais l'adresse complète", async () => {
+test("mode test, page du simulateur : non ouverte, le journal nomme le SITE, jamais l'adresse complète", async () => {
   const { adapter, logs, order } = collectWith(PAGE);
   const result = await adapter.collect(order);
   assert.deepEqual(result.nextAction, { type: "mobile_money_redirect_unavailable" });
   assert.equal(logs.length, 1);
-  assert.match(logs[0].message, /REFUSÉE — CONSÉQUENCE[\s\S]*MONERAILS_REDIRECT_HOSTS/);
+  assert.equal(logs[0].level, "warn", "rien n'est bloqué en test : ce n'est pas une erreur");
+  assert.match(logs[0].message, /MODE TEST[\s\S]*valide le dépôt seul/);
   assert.deepEqual(logs[0].context, { reference: "PNV-PAGE1", site: "pay.example.test" });
   assert.doesNotMatch(JSON.stringify(logs), /SECRET/);
 });
@@ -531,6 +532,30 @@ test("page refusée après un code, ou adresse illisible : dit aussi", async () 
   const broken = collectWith({ type: "redirect", url: "pas une adresse" });
   await broken.adapter.collect(broken.order);
   assert.equal(broken.logs[0].context.site, "illisible");
+});
+
+test("⚠️ PRODUCTION : l'adresse rendue par Monerails est suivie, un site nouveau est nommé sans son adresse", async () => {
+  const page = { type: "redirect", url: "https://checkout.example.com/c/SECRET-SESSION?token=SECRET" };
+  const live = collectWith(page, { trustReceivedPage: true, redirectHosts: ["pay.wave.com"] });
+  assert.deepEqual((await live.adapter.collect(live.order)).nextAction, { type: "mobile_money_redirect", url: page.url });
+  assert.deepEqual(live.logs.map((l) => [l.level, l.context]), [["info", { reference: "PNV-PAGE1", site: "checkout.example.com" }]]);
+  assert.doesNotMatch(JSON.stringify(live.logs), /SECRET/);
+
+  const wave = collectWith({ type: "redirect", url: "https://pay.wave.com/c/abc" }, { trustReceivedPage: true, redirectHosts: ["pay.wave.com"] });
+  assert.equal((await wave.adapter.collect(wave.order)).nextAction.type, "mobile_money_redirect");
+  assert.deepEqual(wave.logs, [], "site connu : rien à dire");
+});
+
+test("⚠️ PRODUCTION : une adresse dangereuse reste refusée, et c'est une erreur au journal", async () => {
+  for (const url of [
+    "http://checkout.example.com/c", "https://user:pw@checkout.example.com/c", "https://127.0.0.1/c", "https://[::1]/c",
+    "https://localhost/c", "https://caisse.local/c", "https://checkout.example.com:8443/c", "intent://pay", "javascript:alert(1)", "",
+  ]) {
+    const live = collectWith({ type: "redirect", url }, { trustReceivedPage: true });
+    assert.deepEqual((await live.adapter.collect(live.order)).nextAction, { type: "mobile_money_redirect_unavailable" }, url);
+    assert.equal(live.logs[0].level, "error", url);
+    assert.match(live.logs[0].message, /REFUSÉE[\s\S]*CONSÉQUENCE/);
+  }
 });
 
 test("page autorisée, ou aucune page : rien au journal", async () => {

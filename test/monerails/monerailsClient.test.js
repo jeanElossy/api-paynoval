@@ -157,5 +157,7 @@ test("configuration : bornes du délai et de la tolérance, hôtes de redirectio
   assert.equal(cfg.toleranceSec, 30);
   assert.deepEqual(cfg.redirectHosts, ["pay.wave.com", "pay.example.test"]);
   assert.deepEqual(resolveMonerailsConfig({}).redirectHosts, ["pay.wave.com"], "un oubli de la variable ne ferme plus Wave");
+  assert.equal(resolveMonerailsConfig({ APP_ENV: "staging" }).trustReceivedPage, false, "test : liste seulement");
+  assert.equal(resolveMonerailsConfig({ APP_ENV: "production" }).trustReceivedPage, true, "production : adresse reçue");
   assert.deepEqual(cfg.webhookSecrets, ["whsec_a", "whsec_b"]);
 });

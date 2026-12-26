@@ -698,14 +698,17 @@ function verifyWebhookSignature({
  *   - `customer_approval` : le payeur valide sur son téléphone ;
  *   - `otp` : le payeur saisit un code dans l'app, transmis par
  *     `POST /v1/collections/{id}/authorize` ;
- *   - `redirect` : page de l'opérateur — exposée SEULEMENT si son hôte figure
- *     dans `redirectHosts` (https). Sinon elle ne sort pas : une adresse venue
- *     d'un tiers ne s'ouvre pas dans l'app sans avoir été validée.
+ *   - `redirect` : page de l'opérateur, https seulement. Clé RÉELLE
+ *     (`trustReceivedPage`) : l'adresse reçue est suivie, comme Monerails le
+ *     demande par écrit (2026-12-26) et comme `redirect_to_url` de Stripe ; elle
+ *     vient de leur API, jointe à une adresse fixe avec notre clé. Clé de TEST :
+ *     seulement les hôtes de `redirectHosts`, leur simulateur rendant une page
+ *     sans serveur (`api-sandbox.partner.com`).
  *
  * Le texte `message` de Monerails n'est PAS transmis : l'app affiche ses propres
  * textes, traduits, selon le type. Le code USSD de secours l'est, s'il est sûr.
  */
-function sanitizeCollectionNextAction(nextAction, { redirectHosts = [] } = {}) {
+function sanitizeCollectionNextAction(nextAction, { redirectHosts = [], trustReceivedPage = false } = {}) {
   if (!nextAction || typeof nextAction !== "object") return null;
 
   const type = String(nextAction.type || "").trim().toLowerCase();
@@ -734,7 +737,11 @@ function sanitizeCollectionNextAction(nextAction, { redirectHosts = [] } = {}) {
         .filter(Boolean)
     );
 
-    if (url.protocol !== "https:" || url.username || url.password || !allowed.has(url.hostname.toLowerCase())) {
+    const known = allowed.has(url.hostname.toLowerCase());
+    if (
+      url.protocol !== "https:" || url.username || url.password ||
+      !(known || (trustReceivedPage === true && isPublicSite(url)))
+    ) {
       return { type: "mobile_money_redirect_unavailable" };
     }
 
@@ -742,6 +749,12 @@ function sanitizeCollectionNextAction(nextAction, { redirectHosts = [] } = {}) {
   }
 
   return null;
+}
+
+/** Un vrai site : un nom de domaine, au port habituel. Ni adresse IP, ni machine locale. */
+function isPublicSite(url) {
+  return url.port === "" && /^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$/i.test(url.hostname) &&
+    !/\.(local|localhost|internal|test|invalid|example)$/i.test(url.hostname);
 }
 
 /**
