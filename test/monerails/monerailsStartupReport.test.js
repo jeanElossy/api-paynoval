@@ -74,6 +74,14 @@ test("sans clé : les opérateurs activés sont en défaut avec UNE cause, déma
   assert.throws(() => assertProviderRails(env), { code: "PROVIDER_CONFIG_INVALID" });
 });
 
+test("le démarrage dit que des numéros de test partent, et lesquels ; rien avec une clé réelle", () => {
+  const say = (env) => formatProviderRailsReport(describeProviderRails(env)).join("\n");
+  assert.match(say(STAGING_READY), /numéros de TEST envoyés à la place des vrais \(CI, ML, NE\), résultat joué : réussi/);
+  assert.match(say({ ...STAGING_READY, MONERAILS_TEST_PHONE_RESULT: "failure" }), /résultat joué : ÉCHEC/);
+  const live = { ...STAGING_READY, APP_ENV: "production", MONERAILS_API_KEY: "mr_live_SECRETKEY0001", MONERAILS_TEST_PHONE_RESULT: "failure" };
+  assert.doesNotMatch(say(live), /numéros de TEST/);
+});
+
 test("la carte n'est PAS jugée sur Monerails", () => {
   const report = describeProviderRails({ ...STAGING_READY, PROVIDER_RAILS_ENABLED: "visa_direct" });
   const card = report.rails.find((r) => r.rail === "card");
