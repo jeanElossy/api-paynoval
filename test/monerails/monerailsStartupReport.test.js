@@ -76,7 +76,7 @@ test("sans clé : les opérateurs activés sont en défaut avec UNE cause, déma
 
 test("le démarrage dit que des numéros de test partent, et lesquels ; rien avec une clé réelle", () => {
   const say = (env) => formatProviderRailsReport(describeProviderRails(env)).join("\n");
-  assert.match(say(STAGING_READY), /numéros de TEST envoyés à la place des vrais \(CI, ML, NE\), résultat joué : réussi/);
+  assert.match(say(STAGING_READY), /numéros de TEST envoyés à la place des vrais \(CI, ML, NE, SN, BJ, TG, BF, GW\), résultat joué : réussi/);
   assert.match(say({ ...STAGING_READY, MONERAILS_TEST_PHONE_RESULT: "failure" }), /résultat joué : ÉCHEC/);
   const live = { ...STAGING_READY, APP_ENV: "production", MONERAILS_API_KEY: "mr_live_SECRETKEY0001", MONERAILS_TEST_PHONE_RESULT: "failure" };
   assert.doesNotMatch(say(live), /numéros de TEST/);

@@ -369,20 +369,20 @@ function toMonerailsPhone(phone, country) {
  * NUMÉROS DE TEST (2026-12-26). En mode test, ces pays n'acceptent que ces numéros
  * (`400 test_phone_required` sinon), et personne n'y reçoit de SMS : le client garde
  * donc le sien dans PayNoval, seul l'ordre envoyé porte le numéro de test.
- * CI : réponse écrite de Monerails ; ML et NE : https://docs.monerails.com/testing/.
+ * Dépôts et versements, tous opérateurs. ML et NE : https://docs.monerails.com/testing/ ;
+ * les six autres : réponses écrites de Monerails. TOUS les pays servis y sont : un pays
+ * ajouté sans numéro fait échouer `testPhones.test.js`, on le demande, jamais on l'invente.
  */
 const TEST_PHONE_NUMBERS = Object.freeze({
   CI: Object.freeze({ success: "2252100000001", failure: "2252100000003" }),
   ML: Object.freeze({ success: "22300000001", failure: "22300000003" }),
   NE: Object.freeze({ success: "22700000001", failure: "22700000003" }),
+  SN: Object.freeze({ success: "221700000001", failure: "221700000003" }),
+  BJ: Object.freeze({ success: "22900000001", failure: "22900000003" }),
+  TG: Object.freeze({ success: "22800000001", failure: "22800000003" }),
+  BF: Object.freeze({ success: "22660000001", failure: "22660000003" }),
+  GW: Object.freeze({ success: "245000000001", failure: "245000000003" }),
 });
-
-/**
- * Les autres pays servis : aucun numéro imposé par leur documentation (relue le
- * 2026-12-26), le vrai numéro part et leur simulateur, jamais un opérateur, le reçoit.
- * Un refus `test_phone_required` ici ⇒ demander le numéro à Monerails, jamais l'inventer.
- */
-const REAL_PHONE_IN_TEST = Object.freeze(["SN", "BJ", "TG", "BF", "GW"]);
 
 /**
  * Numéro de l'ordre envoyé. JAMAIS remplacé avec une clé réelle ni en production :
@@ -783,7 +783,6 @@ module.exports = {
   toMonerailsPhone,
   countryFromPhone,
   TEST_PHONE_NUMBERS,
-  REAL_PHONE_IN_TEST,
   phoneForOrder,
   OPERATOR_CODES,
   toMonerailsOperator,
