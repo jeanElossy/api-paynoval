@@ -366,6 +366,36 @@ function toMonerailsPhone(phone, country) {
 }
 
 /**
+ * NUMÉROS DE TEST (2026-12-26). En mode test, ces pays n'acceptent que ces numéros
+ * (`400 test_phone_required` sinon), et personne n'y reçoit de SMS : le client garde
+ * donc le sien dans PayNoval, seul l'ordre envoyé porte le numéro de test.
+ * CI : réponse écrite de Monerails ; ML et NE : https://docs.monerails.com/testing/.
+ */
+const TEST_PHONE_NUMBERS = Object.freeze({
+  CI: Object.freeze({ success: "2252100000001", failure: "2252100000003" }),
+  ML: Object.freeze({ success: "22300000001", failure: "22300000003" }),
+  NE: Object.freeze({ success: "22700000001", failure: "22700000003" }),
+});
+
+/**
+ * Les autres pays servis : aucun numéro imposé par leur documentation (relue le
+ * 2026-12-26), le vrai numéro part et leur simulateur, jamais un opérateur, le reçoit.
+ * Un refus `test_phone_required` ici ⇒ demander le numéro à Monerails, jamais l'inventer.
+ */
+const REAL_PHONE_IN_TEST = Object.freeze(["SN", "BJ", "TG", "BF", "GW"]);
+
+/**
+ * Numéro de l'ordre envoyé. JAMAIS remplacé avec une clé réelle ni en production :
+ * il faut la clé `mr_test_` ET un monde de test, sinon le vrai numéro part tel quel.
+ */
+function phoneForOrder(phone, country, cfg) {
+  const isTestWorld = cfg?.keyCheck?.keyMode === KEY_MODES.TEST && cfg.expectedLivemode === false;
+  const numbers = isTestWorld ? TEST_PHONE_NUMBERS[country] : null;
+  if (!numbers || Object.values(numbers).includes(phone)) return phone;
+  return cfg.testPhoneResult === "failure" ? numbers.failure : numbers.success;
+}
+
+/**
  * Opérateurs PayNoval → codes Monerails (`GET /v1/operators`). Table CLOSE : un
  * opérateur inconnu est refusé, jamais remplacé par un autre.
  */
@@ -739,6 +769,9 @@ module.exports = {
   normalizeCountry,
   toMonerailsPhone,
   countryFromPhone,
+  TEST_PHONE_NUMBERS,
+  REAL_PHONE_IN_TEST,
+  phoneForOrder,
   OPERATOR_CODES,
   toMonerailsOperator,
   MOBILE_MONEY_OPERATOR_CATALOG,

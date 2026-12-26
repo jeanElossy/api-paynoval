@@ -210,7 +210,8 @@ function formatProviderRailsReport(report) {
     const m = report.monerails;
     const line =
       `[providers] mobile money exécuté par Monerails (APP_ENV=${m.appEnv}) — ` +
-      `API : ${m.api} ; rappels : ${m.webhooks}`;
+      `API : ${m.api} ; rappels : ${m.webhooks}` +
+      (m.testPhones ? ` ; ${m.testPhones}` : "");
     lines.push(m.apiReady && m.webhooksReady ? line : line.replace("[providers] ", "[providers] ⚠️  "));
   }
 

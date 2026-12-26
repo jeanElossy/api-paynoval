@@ -52,6 +52,7 @@ const {
   fromMinorUnits,
   normalizeCountry,
   toMonerailsPhone,
+  phoneForOrder,
   toMonerailsOperator,
   requirePartyName,
   toClientReference,
@@ -286,6 +287,19 @@ function createMonerailsAdapter(overrides = {}) {
     }
   }
 
+  /** Numéro de l'ordre : le vrai, ou en mode test celui de Monerails — jamais en silence. */
+  function orderPhone(reference, phone, country, cfg) {
+    const sent = phoneForOrder(phone, country, cfg);
+    if (sent !== phone) {
+      deps.logger?.info?.("[monerails] MODE TEST : numéro de test envoyé à la place du vrai", {
+        reference,
+        country,
+        result: cfg.testPhoneResult,
+      });
+    }
+    return sent;
+  }
+
   async function collect(input = {}) {
     const prepared = prepare(() => {
       const reference = toClientReference(input.txReference || input.reference);
@@ -321,7 +335,8 @@ function createMonerailsAdapter(overrides = {}) {
     // reste où elle était, rien n'est ni envoyé ni rendu.
     const { client, cfg } = deps.getClient();
     const { reference, key, body } = prepared.value;
-    const result = await client.createCollection(body, key);
+    const phone = orderPhone(reference, body.phone, body.country, cfg);
+    const result = await client.createCollection({ ...body, phone }, key);
     return toOrderResult("collection", reference, result, cfg);
   }
 
@@ -361,7 +376,8 @@ function createMonerailsAdapter(overrides = {}) {
 
     const { client, cfg } = deps.getClient();
     const { reference, key, body } = prepared.value;
-    const result = await client.createPayout(body, key);
+    const phone = orderPhone(reference, body.recipient.phone, body.recipient.country, cfg);
+    const result = await client.createPayout({ ...body, recipient: { ...body.recipient, phone } }, key);
     return toOrderResult("payout", reference, result, cfg);
   }
 
