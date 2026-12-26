@@ -88,6 +88,7 @@ const NETWORK_ERRORS = new Set([
   "ENOTFOUND",
   "EHOSTUNREACH",
   "EPIPE",
+  "TIMEOUT",
 ]);
 
 function isErrorName(key, value) {

@@ -75,7 +75,7 @@ test("le propriétaire de la transaction ne reçoit jamais cette raison", async 
 });
 
 test("journal : un nom d'erreur se lit, un code à usage unique reste masqué", () => {
-  for (const code of ["test_phone_required", "LIMIT_ROLLING_24H", "CLAIM_SMS_HTTP_503", "ECONNREFUSED"]) {
+  for (const code of ["test_phone_required", "LIMIT_ROLLING_24H", "CLAIM_SMS_HTTP_503", "ECONNREFUSED", "TIMEOUT"]) {
     assert.equal(redactSensitive({ code }).code, code);
   }
   for (const code of ["123456", 123456, "0000", "ABCD2345EF", "A_123456", "12_34", "secret", "a b_c", `a_${"b".repeat(70)}`]) {

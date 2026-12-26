@@ -77,19 +77,19 @@ const httpClient = (data) => {
   return { calls, client: createMonerailsClient({ apiKey: "mr_test_X", expectedLivemode: false, timeoutMs: 15000, http }) };
 };
 
-test("client : la liste passe sans `livemode`, avec 3 s d'attente au plus ; un autre monde est refusé", async () => {
+test("client : la liste passe sans `livemode` ; un autre monde est refusé", async () => {
   const ok = httpClient(listOf(WAVE));
   const res = await ok.client.listOperators({ country: "CI", currency: "XOF" });
   assert.equal(res.outcome, OUTCOMES.OK);
   assert.deepEqual(ok.calls[0].params, { country: "CI", currency: "XOF" });
-  assert.equal(ok.calls[0].timeout, 3000);
+  assert.equal(ok.calls[0].timeout, 15000, "la lecture n'est plus coupée à 3 s");
 
   await assert.rejects(httpClient(listOf({ ...WAVE, livemode: true })).client.listOperators({}), MonerailsModeMismatchError);
   // L'exception ne vaut QUE pour cette liste : un objet financier sans `livemode` lève toujours.
   await assert.rejects(httpClient(listOf({ id: "col_1" })).client.listCollectionsByReference("PNV-1"), MonerailsModeMismatchError);
 });
 
-function adapterWith(reply) {
+function adapterWith(reply, deps = {}) {
   const state = { now: 1_800_000_000_000, calls: 0, logs: [], reply };
   const log = (level) => (message, context) => state.logs.push({ level, message, context });
   const listOperators = async () => {
@@ -101,6 +101,7 @@ function adapterWith(reply) {
     getClient: () => ({ client: { listOperators }, cfg: {} }),
     now: () => state.now,
     logger: { info: log("info"), warn: log("warn"), error: log("error") },
+    ...deps,
   });
   const ask = (over = {}) => adapter.amountLimits({ operator: "wave", country: "CI", currency: "XOF", direction: "payout", ...over });
   return { state, ask };
@@ -116,6 +117,18 @@ test("adaptateur : une seule lecture pour dix demandes, relue après 10 minutes"
   state.now += 11 * 60 * 1000;
   await ask();
   assert.equal(state.calls, 2);
+});
+
+test("⚠️ prestataire lent : le client n'attend pas, la lecture continue et sert au suivant", async () => {
+  let answer;
+  const slow = () => new Promise((resolve) => { answer = resolve; });
+  const { state, ask } = adapterWith(slow, { operatorsWaitMs: 5 });
+
+  assert.equal(await ask(), null, "inconnu à temps ⇒ rien d'affiché ni de bloqué");
+  answer(ok({ ...WAVE, min_amount: 100, max_amount: 5000 }));
+  assert.deepEqual(await ask(), { min: 100, max: 5000 });
+  assert.equal(state.calls, 1, "une seule lecture");
+  assert.equal(state.logs.filter((l) => l.level === "warn").length, 0);
 });
 
 test("adaptateur : panne ⇒ dernière valeur gardée 1 h, puis inconnue ; jamais une exception", async () => {

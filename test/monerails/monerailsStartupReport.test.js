@@ -87,3 +87,9 @@ test("la carte n'est PAS jugée sur Monerails", () => {
   const card = report.rails.find((r) => r.rail === "card");
   assert.notEqual(card.reason, "via monerails");
 });
+
+test("le démarrage dit quelles pages d'opérateur peuvent s'ouvrir", () => {
+  const say = (env) => formatProviderRailsReport(describeProviderRails(env)).join("\n");
+  assert.match(say(STAGING_READY), /pages d'opérateur autorisées : pay\.wave\.com \(/);
+  assert.match(say({ ...STAGING_READY, MONERAILS_REDIRECT_HOSTS: "pay.example.test" }), /autorisées : pay\.wave\.com, pay\.example\.test \(/);
+});

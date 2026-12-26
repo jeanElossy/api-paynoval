@@ -23,7 +23,7 @@
  *   MONERAILS_WEBHOOK_SECRET_PREVIOUS ancien secret pendant une rotation
  *   MONERAILS_WEBHOOK_TOLERANCE_SEC   défaut 300, borné à [30, 600]
  *   MONERAILS_TIMEOUT_MS              défaut 15000, borné à [2000, 60000]
- *   MONERAILS_REDIRECT_HOSTS          hôtes https autorisés pour une page opérateur
+ *   MONERAILS_REDIRECT_HOSTS          hôtes https autorisés EN PLUS de ceux connus d'office
  *   MONERAILS_TEST_PHONE_RESULT       clé de test seulement : `failure` joue un échec
  */
 
@@ -42,7 +42,13 @@ const {
 } = require("./monerailsRules");
 
 const PROVIDER = "monerails";
-const OPERATORS_MAX_WAIT_MS = 3000;
+
+/**
+ * Sites d'opérateur connus d'office : celui que Wave donne pour ouvrir son app
+ * (docs.wave.com, `wave_launch_url`, relevé le 2026-12-26). La variable en AJOUTE,
+ * elle n'en retire pas : son oubli bloquait tout dépôt Wave.
+ */
+const KNOWN_OPERATOR_HOSTS = Object.freeze(["pay.wave.com"]);
 
 function clampInt(raw, fallback, min, max) {
   const n = Number(String(raw ?? "").trim());
@@ -85,7 +91,7 @@ function resolveMonerailsConfig(env = process.env) {
       30,
       600
     ),
-    redirectHosts: csv(env.MONERAILS_REDIRECT_HOSTS),
+    redirectHosts: [...new Set([...KNOWN_OPERATOR_HOSTS, ...csv(env.MONERAILS_REDIRECT_HOSTS)])],
     testPhoneResult:
       String(env.MONERAILS_TEST_PHONE_RESULT || "").trim().toLowerCase() === "failure" ? "failure" : "success",
   };
@@ -122,6 +128,7 @@ function describeMonerails(env = process.env) {
       : "FERMÉS — MONERAILS_WEBHOOK_SECRET absent : tout rappel sera refusé en 401",
     webhooksReady: cfg.webhookSecrets.length > 0,
     redirectHosts: cfg.redirectHosts.length,
+    redirectPages: `pages d'opérateur autorisées : ${cfg.redirectHosts.join(", ")} (toute autre est refusée)`,
     testPhones:
       cfg.keyCheck.keyMode === KEY_MODES.TEST
         ? `numéros de TEST envoyés à la place des vrais (${Object.keys(TEST_PHONE_NUMBERS).join(", ")}), ` +
@@ -216,7 +223,7 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
     throw new Error("createMonerailsClient : monde attendu (expectedLivemode) obligatoire.");
   }
 
-  async function call({ method, path, body, idempotencyKey, query, maxWaitMs, assertWorld = assertLivemode }) {
+  async function call({ method, path, body, idempotencyKey, query, assertWorld = assertLivemode }) {
     let res;
 
     try {
@@ -225,7 +232,7 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
         url: `${MONERAILS_BASE_URL}${path}`,
         params: query,
         data: body,
-        timeout: maxWaitMs ? Math.min(timeoutMs, maxWaitMs) : timeoutMs,
+        timeout: timeoutMs,
         maxRedirects: 0,
         validateStatus: () => true,
         headers: {
@@ -309,13 +316,12 @@ function createMonerailsClient({ apiKey, expectedLivemode, timeoutMs, http = axi
 
     getBalance: () => call({ method: "GET", path: "/balance" }),
 
-    /** Opérateurs d'un pays, avec leurs montants minimum et maximum. Attente courte : un client patiente. */
+    /** Opérateurs d'un pays, avec leurs montants minimum et maximum. L'attente du client est bornée par l'adaptateur. */
     listOperators: ({ country, currency }) =>
       call({
         method: "GET",
         path: "/operators",
         query: { country, currency },
-        maxWaitMs: OPERATORS_MAX_WAIT_MS,
         assertWorld: assertReferenceLivemode,
       }),
   });

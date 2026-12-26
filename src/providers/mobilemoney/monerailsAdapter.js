@@ -60,6 +60,7 @@ const {
   mapStatus,
   verifyWebhookSignature,
   sanitizeCollectionNextAction,
+  refusedRedirectHost,
   requireOtp,
 } = require("../monerails/monerailsRules");
 const {
@@ -73,7 +74,13 @@ const operatorLimits = require("../monerails/operatorLimits");
 /** Liste des opérateurs : relue au bout de 10 min (leur propre cache), gardée 1 h si la relecture échoue. */
 const OPERATORS_FRESH_MS = 10 * 60 * 1000;
 const OPERATORS_STALE_MS = 60 * 60 * 1000;
-/** Après un échec, aucun nouvel appel pendant 1 min : un client n'attend pas 3 s à chaque écran. */
+/**
+ * Un client n'attend pas la liste plus de 3 s ; la lecture, elle, CONTINUE et sert
+ * au suivant (2026-12-26 : coupée à 3 s, elle n'aboutissait jamais chez un
+ * prestataire lent, et les montants restaient inconnus).
+ */
+const OPERATORS_MAX_WAIT_MS = 3000;
+/** Après un échec, aucun nouvel appel pendant 1 min. */
 const OPERATORS_RETRY_MS = 60 * 1000;
 
 /** Événements qui portent un règlement ; les autres sont acquittés sans effet. */
@@ -92,8 +99,19 @@ function defaultDeps() {
     getConfig: () => resolveMonerailsConfig(process.env),
     getClient: () => getMonerailsClient({ env: process.env }),
     now: () => Date.now(),
+    operatorsWaitMs: OPERATORS_MAX_WAIT_MS,
     logger: safeLogger(),
   };
+}
+
+/** Attend `promise`, mais pas plus de `ms` ; elle continue ensuite seule. */
+async function waitAtMost(promise, ms) {
+  let timer;
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  await Promise.race([promise, limit]);
+  clearTimeout(timer);
 }
 
 function safeLogger() {
@@ -193,6 +211,20 @@ function createMonerailsAdapter(overrides = {}) {
     });
   }
 
+  /** Consigne au payeur ; une page refusée se dit au journal, avec son site et sa conséquence. */
+  function payerNextAction(raw, cfg, reference) {
+    const options = { redirectHosts: cfg.redirectHosts };
+    const site = refusedRedirectHost(raw, options);
+    if (site) {
+      deps.logger?.error?.(
+        "[monerails] page de l'opérateur REFUSÉE — CONSÉQUENCE : le client ne peut pas valider, le dépôt reste en attente. " +
+          "Si ce site est bien celui de l'opérateur, l'ajouter à MONERAILS_REDIRECT_HOSTS",
+        { reference, site }
+      );
+    }
+    return sanitizeCollectionNextAction(raw, options);
+  }
+
   /** Réponse de création → résultat d'adaptateur. */
   function toOrderResult(kind, reference, result, cfg) {
     if (result.outcome === OUTCOMES.OK) {
@@ -212,7 +244,7 @@ function createMonerailsAdapter(overrides = {}) {
         replayed: result.replayed === true,
         nextAction:
           kind === "collection"
-            ? sanitizeCollectionNextAction(data.next_action, { redirectHosts: cfg.redirectHosts })
+            ? payerNextAction(data.next_action, cfg, reference)
             : null,
         message: kind === "collection" ? "Encaissement créé" : "Versement créé",
         raw: pickObjectFields(kind, data),
@@ -475,9 +507,7 @@ function createMonerailsAdapter(overrides = {}) {
         outcome: OUTCOMES.OK,
         status: mapStatus(result.data?.status),
         externalStatus: String(result.data?.status || ""),
-        nextAction: sanitizeCollectionNextAction(result.data?.next_action, {
-          redirectHosts: cfg.redirectHosts,
-        }),
+        nextAction: payerNextAction(result.data?.next_action, cfg, result.data?.client_reference || null),
       };
     }
 
@@ -673,7 +703,7 @@ function createMonerailsAdapter(overrides = {}) {
           entry.pending = null;
         });
       }
-      await entry.pending;
+      await waitAtMost(entry.pending, deps.operatorsWaitMs);
     }
     return usable(OPERATORS_STALE_MS);
   }

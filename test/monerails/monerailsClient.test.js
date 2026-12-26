@@ -149,12 +149,13 @@ test("configuration : bornes du délai et de la tolérance, hôtes de redirectio
   const cfg = resolveMonerailsConfig({
     MONERAILS_TIMEOUT_MS: "999999",
     MONERAILS_WEBHOOK_TOLERANCE_SEC: "5",
-    MONERAILS_REDIRECT_HOSTS: " Pay.Wave.com , ",
+    MONERAILS_REDIRECT_HOSTS: " Pay.Wave.com , Pay.Example.test , ",
     MONERAILS_WEBHOOK_SECRET: "whsec_a",
     MONERAILS_WEBHOOK_SECRET_PREVIOUS: "whsec_b",
   });
   assert.equal(cfg.timeoutMs, 60000);
   assert.equal(cfg.toleranceSec, 30);
-  assert.deepEqual(cfg.redirectHosts, ["pay.wave.com"]);
+  assert.deepEqual(cfg.redirectHosts, ["pay.wave.com", "pay.example.test"]);
+  assert.deepEqual(resolveMonerailsConfig({}).redirectHosts, ["pay.wave.com"], "un oubli de la variable ne ferme plus Wave");
   assert.deepEqual(cfg.webhookSecrets, ["whsec_a", "whsec_b"]);
 });

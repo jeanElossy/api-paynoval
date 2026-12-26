@@ -142,6 +142,29 @@ function classifyCandidate(tx, now) {
 }
 
 /**
+ * Ordre ACCEPTÉ par Monerails et sans verdict, que son client est en train de
+ * regarder : son genre, sinon `null`. Un envoi incertain ou en attente de solde
+ * n'en est pas un : lui seul le tour périodique peut le renvoyer ou l'échouer.
+ */
+function watchedOrderKind(tx) {
+  if (!tx || tx.mode !== "live" || tx.status !== "processing" || !tx.providerReference) return null;
+  if (tx.providerStatus === "AWAITING_RECIPIENT_CLAIM") return null;
+  const execution = tx.metadata?.execution || {};
+  if (execution.inFlight === true || execution.providerResponse?.liquidityHold === true) return null;
+  return FLOW_KINDS[tx.flow] || null;
+}
+
+/** Verdict relu chez Monerails, bon à régler ? */
+function hasFinalVerdict(retrieval) {
+  return (
+    retrieval?.outcome === "ok" &&
+    retrieval.found === true &&
+    !retrieval.multiple &&
+    FINAL_STATUSES.has(retrieval.object?.canonicalStatus)
+  );
+}
+
+/**
  * Que faire, au vu de la relecture chez Monerails ?
  *
  * @param {object} p
@@ -272,6 +295,8 @@ module.exports = {
   TIMINGS,
   UNSENT_PROVIDER_STATUSES,
   classifyCandidate,
+  watchedOrderKind,
+  hasFinalVerdict,
   decideSyncAction,
   settlementPayloadFor,
   failurePayloadFor,
