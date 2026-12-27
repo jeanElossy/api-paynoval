@@ -26,6 +26,8 @@
 
 const crypto = require("crypto");
 
+const { PAYMENT_CODE_REQUIRED, isFreshCode } = require("./paymentCode");
+
 const SIGNATURE_VERSION = "PAYNOVAL-SCA-v1";
 const MAX_SKEW_MS = 5 * 60 * 1000;
 
@@ -127,6 +129,76 @@ function verifySignature({ signingKey, message, signature }) {
 const isActiveKey = (key) => Boolean(key?.publicKey) && !key?.revokedAt;
 
 /**
+ * ============================================================================
+ * UN SEUL GESTE : LE CODE PAYNOVAL À LA PLACE DE LA BIOMÉTRIE (2026-12-27)
+ * ============================================================================
+ *
+ * Un nouveau bénéficiaire ou un gros montant demandait le code PayNoval PUIS la
+ * biométrie. Comme chez Revolut, le code suffit désormais, à trois conditions :
+ *   - CE téléphone signe, avec une clé Ed25519 posée en même temps que la clé
+ *     biométrique et retirée avec elle (possession) ;
+ *   - le backend a vérifié le code il y a moins de cinq minutes (connaissance) ;
+ *   - ce code a été donné pour CE paiement : même compte, même appareil, mêmes
+ *     champs signés, prix bloqué compris (lien dynamique, PSD2 RTS art. 5).
+ *
+ * L'empreinte ne porte PAS la clé d'idempotence : un premier envoi refusé « à
+ * confirmer » (nouveau destinataire) repart sans redemander le code. Un second
+ * paiement reste impossible, le prix bloqué ne sert qu'une fois — d'où le refus
+ * d'une confirmation par code sans prix bloqué.
+ */
+const SIGNATURE_KIND_CODE = "code";
+const CODE_SIGNATURE_VERSION = "PAYNOVAL-SCA-CODE-v1";
+
+/** Ce que le code confirme. DOIT rester identique à `payNoval-master/utils/deviceSigning.js#paymentDigest`. */
+const paymentDigest = ({ userId, deviceId, body }) =>
+  crypto
+    .createHash("sha256")
+    .update([CODE_SIGNATURE_VERSION, String(userId || ""), String(deviceId || ""), bodyDigest(body)].join("\n"), "utf8")
+    .digest("hex");
+
+const buildCodeSignedMessage = ({ idempotencyKey, timestamp, ...payment }) =>
+  [CODE_SIGNATURE_VERSION, paymentDigest(payment), String(idempotencyKey || ""), String(timestamp || "")].join("\n");
+
+function verifyCodeSignature({ codePublicKey, message, signature }) {
+  try {
+    const raw = Buffer.from(String(codePublicKey || ""), "base64");
+    if (raw.length !== 32) return false;
+    const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") }, format: "jwk" });
+    return crypto.verify(null, Buffer.from(message, "utf8"), key, Buffer.from(String(signature || ""), "base64"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Décision PURE pour une confirmation par le code. `codeAt` / `codeDigest` :
+ * écrits par le backend après un code juste (`Device.paymentCodeAt`,
+ * `paymentCodeDigest`). Tout doute refuse ; un code absent, périmé ou donné pour
+ * un autre paiement se redemande (428, comme `paymentCode.js`).
+ */
+function decideCodeSignature({ deviceSigningKey, signature, timestamp, message, hasLockedPrice, digest, codeAt, codeDigest, now = Date.now() }) {
+  // Téléphone non lié, ou lié avant le 2026-12-27 : la biométrie reste exigée.
+  if (!isActiveKey(deviceSigningKey) || !deviceSigningKey.codePublicKey) {
+    return { ok: false, status: 428, code: "SCA_REQUIRED" };
+  }
+
+  const ts = Number(timestamp);
+  if (!timestamp || !Number.isFinite(ts) || Math.abs(now - ts) > MAX_SKEW_MS) {
+    return { ok: false, status: 401, code: "SCA_EXPIRED" };
+  }
+
+  if (!hasLockedPrice || !verifyCodeSignature({ codePublicKey: deviceSigningKey.codePublicKey, message, signature })) {
+    return { ok: false, status: 401, code: "SCA_INVALID" };
+  }
+
+  if (!isFreshCode({ codeAt, now }) || !codeDigest || codeDigest !== digest) {
+    return { ok: false, status: 428, code: PAYMENT_CODE_REQUIRED };
+  }
+
+  return { ok: true, code: "SCA_OK", level: "device_key_and_code" };
+}
+
+/**
  * Decision (pure).
  *
  * @returns {{ ok: boolean, status?: number, code: string, level?: string }}
@@ -178,5 +250,9 @@ module.exports = {
   buildSignedMessage,
   verifySignature,
   decideSignature,
+  SIGNATURE_KIND_CODE,
+  paymentDigest,
+  buildCodeSignedMessage,
+  decideCodeSignature,
   isActiveKey,
 };

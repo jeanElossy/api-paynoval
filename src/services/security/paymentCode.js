@@ -52,6 +52,12 @@ const timeOf = (value) => {
   return Number.isFinite(at) ? at : null;
 };
 
+/** Code saisi il y a moins de cinq minutes. Date absente ou illisible : non. */
+function isFreshCode({ codeAt, now = Date.now() }) {
+  const at = timeOf(codeAt);
+  return at !== null && now - at <= CODE_TTL_MS && now - at >= -CLOCK_SKEW_MS;
+}
+
 /** Sorties d'argent engagées depuis le code, de la plus ancienne à la plus récente. */
 function outgoingSinceCode(rows, codeAt) {
   return (rows || [])
@@ -70,10 +76,9 @@ function outgoingSinceCode(rows, codeAt) {
 function paymentCodeReason({ codeAt = null, knownPayee, rows, amount, currency, now = Date.now() }) {
   const at = timeOf(codeAt);
   const since = outgoingSinceCode(rows, at);
-  const age = at === null ? Infinity : now - at;
 
   // Un code tout frais, qui n'a encore couvert aucun paiement.
-  if (age <= CODE_TTL_MS && age >= -CLOCK_SKEW_MS && since.length === 0) return null;
+  if (isFreshCode({ codeAt, now }) && since.length === 0) return null;
 
   if (knownPayee !== true) return REASON.NEW_PAYEE;
 
@@ -110,19 +115,24 @@ function defaultDeps() {
   };
 }
 
-/** Le dernier code saisi pour un paiement sur CET appareil, qui doit être celui du compte. */
-async function readCodeAt({ Device, userId, deviceId }) {
-  if (!/^[a-f\d]{24}$/i.test(String(deviceId || ""))) return null;
-  const device = await Device.findOne({ _id: String(deviceId), user: userId }).select("paymentCodeAt").lean();
-  return device?.paymentCodeAt || null;
+/**
+ * Le dernier code saisi pour un paiement sur CET appareil, qui doit être celui du
+ * compte. `digest` : le paiement précis que ce code confirme, s'il en nomme un.
+ */
+async function readPaymentCode({ Device, userId, deviceId }) {
+  if (!/^[a-f\d]{24}$/i.test(String(deviceId || ""))) return { at: null, digest: null };
+  const device = await Device.findOne({ _id: String(deviceId), user: userId }).select("paymentCodeAt paymentCodeDigest").lean();
+  return { at: device?.paymentCodeAt || null, digest: device?.paymentCodeDigest || null };
 }
 
 /**
  * Lève `428 PAYMENT_CODE_REQUIRED` si ce paiement doit être confirmé par le code.
  * `transactionId` : l'opération en cours, déjà écrite, à ne pas compter.
+ * `digest` : ce paiement-ci (`transactionSignature.js#paymentDigest`). Un code donné
+ * pour un AUTRE paiement ne le confirme pas.
  */
 async function assertPaymentCode(
-  { userId, deviceId, knownPayee, amount, currency, transactionId = null, idempotencyKey = null, session = null },
+  { userId, deviceId, knownPayee, amount, currency, transactionId = null, idempotencyKey = null, digest = null, session = null },
   { env = process.env, deps = null, now = () => Date.now() } = {}
 ) {
   if (!isPaymentCodeEnforced(env)) return;
@@ -132,7 +142,8 @@ async function assertPaymentCode(
   // unique (compte + clé) tranche ensuite.
   if (!transactionId && idempotencyKey && (await Transaction.exists({ sender: userId, idempotencyKey: String(idempotencyKey) }))) return;
   const at = now();
-  const codeAt = await readCodeAt({ Device, userId, deviceId });
+  const given = await readPaymentCode({ Device, userId, deviceId });
+  const codeAt = given.digest && given.digest !== digest ? null : given.at;
   const loaded = await loadUsageRows({ userId, now: at, Transaction, CagnotteSettlement, session });
   const rows = transactionId ? loaded.filter((row) => String(row._id) !== String(transactionId)) : loaded;
   const reason = paymentCodeReason({ codeAt, knownPayee, rows, amount, currency, now: at });
@@ -154,6 +165,8 @@ module.exports = {
   PAYMENT_CODE_EXEMPTIONS,
   REASON,
   isPaymentCodeEnforced,
+  isFreshCode,
+  readPaymentCode,
   paymentCodeReason,
   assertPaymentCode,
   paymentCodeStartupLine,

@@ -9,7 +9,15 @@
 
 const createError = require("http-errors");
 const { getUsersConn } = require("../config/db");
-const { buildSignedMessage, decideSignature } = require("../services/security/transactionSignature");
+const { readPaymentCode } = require("../services/security/paymentCode");
+const {
+  SIGNATURE_KIND_CODE,
+  buildCodeSignedMessage,
+  buildSignedMessage,
+  decideCodeSignature,
+  decideSignature,
+  paymentDigest,
+} = require("../services/security/transactionSignature");
 
 let _Device = null;
 function getDeviceModel() {
@@ -24,6 +32,7 @@ const MESSAGES = {
     "Cet appareil n'est pas autorisé à valider des paiements. Autorisez-le avec votre mot de passe.",
   SCA_EXPIRED: "Confirmation expirée. Recommencez.",
   SCA_INVALID: "Confirmation invalide.",
+  PAYMENT_CODE_REQUIRED: "Confirmez ce paiement avec votre code PayNoval.",
 };
 
 function requireTransactionSignature({ Device: injected } = {}) {
@@ -71,21 +80,35 @@ function requireTransactionSignature({ Device: injected } = {}) {
         req.headers["idempotency-key"] || req.headers["x-idempotency-key"] || ""
       ).trim();
 
-      const verdict = decideSignature({
-        deviceSigningKey,
-        userHasBoundDevice,
-        signature,
-        timestamp,
-        message: buildSignedMessage({
-          userId,
-          deviceId,
-          idempotencyKey,
-          body: req.body,
-          timestamp,
-        }),
-      });
+      const signed = { userId, deviceId, idempotencyKey, body: req.body, timestamp };
+      const digest = paymentDigest(signed);
+      const kind = req.headers["x-paynoval-signature-kind"];
 
-      req.sca = { level: verdict.level || null, code: verdict.code };
+      let verdict;
+      if (kind === SIGNATURE_KIND_CODE) {
+        // Relu en base : le code vient d'être vérifié, l'appareil a été chargé avant.
+        const given = await readPaymentCode({ Device, userId, deviceId });
+        verdict = decideCodeSignature({
+          deviceSigningKey,
+          signature,
+          timestamp,
+          message: buildCodeSignedMessage(signed),
+          hasLockedPrice: Boolean(req.body?.pricingId || req.body?.quoteId),
+          digest,
+          codeAt: given.at,
+          codeDigest: given.digest,
+        });
+      } else {
+        verdict = decideSignature({
+          deviceSigningKey,
+          userHasBoundDevice,
+          signature,
+          timestamp,
+          message: buildSignedMessage(signed),
+        });
+      }
+
+      req.sca = { level: verdict.level || null, code: verdict.code, paymentDigest: digest };
 
       if (!verdict.ok) {
         return next(createError(verdict.status, MESSAGES[verdict.code] || "Confirmation requise.", { code: verdict.code }));
