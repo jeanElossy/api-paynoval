@@ -10,7 +10,8 @@
  *
  *   - l'EMPREINTE du jeton du lien (jamais le jeton) ;
  *   - le numéro du destinataire, illisible par défaut (`select: false`) ;
- *   - l'EMPREINTE du code SMS en cours (jamais le code), son expiration ;
+ *   - l'EMPREINTE du code envoyé avec le lien, et celle d'un code demandé
+ *     depuis la page (jamais les codes) ;
  *   - les essais manqués, qui bloquent le lien à `MAX_FAILED_ATTEMPTS`.
  *
  * Rien n'est effacé : un lien utilisé, refusé ou bloqué reste en base comme
@@ -50,6 +51,14 @@ const schema = new mongoose.Schema(
 
     failedAttempts: { type: Number, default: 0, min: 0, max: MAX_FAILED_ATTEMPTS },
 
+    /**
+     * Code envoyé DANS le SMS du lien (2026-12-27) : il vit et meurt avec le
+     * lien. `linkCodeSentAt` : le backend a confirmé que le SMS le portait.
+     */
+    linkCodeHash: { type: String, default: null, select: false },
+    linkCodeSentAt: { type: Date, default: null },
+
+    /** Code demandé depuis la page, en secours : dix minutes. */
     otpHash: { type: String, default: null, select: false },
     otpExpiresAt: { type: Date, default: null },
     otpSendCount: { type: Number, default: 0, min: 0 },

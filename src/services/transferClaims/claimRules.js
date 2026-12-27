@@ -61,17 +61,24 @@ const CLAIM_STATUSES = Object.freeze({
   LOCKED: "locked",
 });
 
-/** Jeton du lien : 32 octets d'aléa, en base64url (43 caractères). */
-const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const TOKEN_LENGTH = 16;
 
-function newClaimToken(randomBytes = crypto.randomBytes) {
-  return randomBytes(32).toString("base64url");
+/**
+ * Jeton du lien : 16 lettres et chiffres (2026-12-27, lien plus court demandé
+ * par l'utilisateur), soit 95 bits d'aléa ; jamais de tiret, qu'une application
+ * de SMS peut laisser hors du lien.
+ */
+const TOKEN_RE = /^[A-Za-z0-9]{16}$/;
+
+function newClaimToken(randomInt = crypto.randomInt) {
+  return Array.from({ length: TOKEN_LENGTH }, () => TOKEN_ALPHABET[randomInt(TOKEN_ALPHABET.length)]).join("");
 }
 
 /**
  * Empreinte stockée du jeton. Seule l'empreinte est en base : une lecture de
  * la collection ne donne aucun lien utilisable. SHA-256 suffit ici, le jeton
- * portant 256 bits d'aléa (rien à deviner, contrairement à un mot de passe).
+ * portant 95 bits d'aléa (rien à deviner, contrairement à un mot de passe).
  */
 function hashClaimToken(token) {
   return crypto.createHash("sha256").update(String(token || "")).digest("hex");
