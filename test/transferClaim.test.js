@@ -20,15 +20,20 @@ const src = (rel) => fs.readFileSync(path.join(__dirname, "..", "src", rel), "ut
 
 /* ------------------------------------------------------------------ règles */
 
-test("jeton : 256 bits d'aléa, seule son empreinte est stockée", () => {
+test("jeton court, tiré par un générateur cryptographique ; seule son empreinte est stockée", () => {
   const a = rules.newClaimToken();
   const b = rules.newClaimToken();
   assert.notEqual(a, b);
   assert.equal(rules.isWellFormedToken(a), true);
-  assert.equal(a.length, 43);
+  // Seize lettres et chiffres ; un tiroir par signe, tous atteints.
+  assert.match(a, /^[A-Za-z0-9]{16}$/);
+  const bounds = new Set();
+  assert.equal(rules.newClaimToken((max) => bounds.add(max) && 0), "A".repeat(16));
+  assert.equal(rules.newClaimToken((max) => max - 1), "9".repeat(16));
+  assert.deepEqual([...bounds], [62]);
   assert.match(rules.hashClaimToken(a), /^[0-9a-f]{64}$/);
   assert.notEqual(rules.hashClaimToken(a), a);
-  for (const bad of ["", "abc", "x".repeat(42), "x".repeat(44), "a/b".padEnd(43, "c")]) {
+  for (const bad of ["", "abc", "x".repeat(15), "x".repeat(17), "x".repeat(15) + "-", "x".repeat(15) + "/", "x".repeat(43)]) {
     assert.equal(rules.isWellFormedToken(bad), false, bad);
   }
 });

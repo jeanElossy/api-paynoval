@@ -7,9 +7,11 @@
  *
  * Même partage que `notifications/phoneOtpClient.js` : le backend principal
  * possède le lien Twilio, Tx-Core possède la décision et l'état. Ce module ne
- * fait que transporter deux messages FERMÉS — le lien, puis le code — vers une
- * route interne qui en compose elle-même le texte : aucun texte libre ne part
- * d'ici, la route ne peut pas servir à envoyer n'importe quel SMS.
+ * fait que transporter deux messages FERMÉS vers une route interne qui en
+ * compose elle-même le texte : aucun texte libre ne part d'ici, la route ne peut
+ * pas servir à envoyer n'importe quel SMS. Depuis le 2026-12-27 (décision de
+ * l'utilisateur), le SMS du lien porte aussi le code ; le code seul n'est plus
+ * qu'un secours, demandé depuis la page.
  *
  * SIMULATION : aucun SMS n'est jamais envoyé. Le lien et le code s'affichent à
  * l'expéditeur dans « Transferts en attente » (et le code sur la page de
@@ -91,12 +93,13 @@ async function appeler(corps) {
 }
 
 /**
- * Envoie le lien au destinataire. Simulation : rien ne part, `{ sent: false,
- * reason: "SANDBOX" }`.
+ * Envoie le lien et son code au destinataire, dans un seul SMS. Simulation :
+ * rien ne part, `{ sent: false, reason: "SANDBOX" }`. Le backend répond
+ * `codeIncluded: true` quand il a mis le code dans le message.
  */
-async function sendClaimLink({ mode, phoneE164, token, senderFirstName, amountLabel }) {
+async function sendClaimLink({ mode, phoneE164, token, code, senderFirstName, amountLabel }) {
   if (mode === "sandbox") return { sent: false, reason: "SANDBOX" };
-  return appeler({ kind: "link", phoneE164, link: buildClaimLink(token), senderFirstName, amountLabel });
+  return appeler({ kind: "link", phoneE164, link: buildClaimLink(token), code, senderFirstName, amountLabel });
 }
 
 /** Envoie le code à usage unique. Simulation : rien ne part. */

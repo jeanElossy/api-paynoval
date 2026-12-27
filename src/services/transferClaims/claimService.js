@@ -18,8 +18,10 @@
  *   - chaque essai (réponse OU code) est compté AVANT d'être jugé, par une mise
  *     à jour conditionnelle HORS de toute transaction (un échec ne s'annule pas
  *     avec elle), et le troisième échec bloque le lien et prévient l'expéditeur ;
- *   - un code SMS expire en 10 minutes, ne sert qu'une fois, et ses envois sont
- *     bornés (cinq, une minute d'écart) ;
+ *   - le code part dans le SMS du lien et vit aussi longtemps que lui
+ *     (décision de l'utilisateur, 2026-12-27) ; un code DEMANDÉ depuis la page,
+ *     en secours, expire en 10 minutes et ses envois sont bornés (cinq, une
+ *     minute d'écart) ;
  *   - le jeton, le code et la réponse ne sont jamais journalisés ni renvoyés ;
  *   - le destinataire ne voit que le prénom de l'expéditeur, le montant reçu et
  *     les quatre derniers chiffres de la destination.
@@ -65,7 +67,7 @@ function decToNumber(value) {
 async function loadClaim(token, { withSecrets = false } = {}) {
   if (!rules.isWellFormedToken(token)) return null;
   const query = ClaimModel().findOne({ tokenHash: rules.hashClaimToken(token) });
-  if (withSecrets) query.select("+otpHash +sandboxOtp +recipientPhoneE164");
+  if (withSecrets) query.select("+otpHash +linkCodeHash +sandboxOtp +recipientPhoneE164");
   return query.lean();
 }
 
@@ -160,18 +162,51 @@ async function claimLinkFor(tx) {
   }
 }
 
-/** Envoie le lien après le commit. Un échec est journalisé : l'expéditeur peut le renvoyer. */
+/**
+ * Tire le code du SMS et en garde l'EMPREINTE avant l'envoi : un code reçu est
+ * toujours un code reconnu. Écriture ratée ⇒ rien ne part. Simulation : aucun
+ * SMS, le code reste celui que la page affiche (`requestCode`).
+ */
+async function prepareLinkCode(tx) {
+  if (tx.mode === "sandbox") return null;
+  const linkCode = rules.newOtp();
+  const stored = await ClaimModel().updateOne(
+    { transaction: tx._id, status: CLAIM_STATUSES.OPEN },
+    { $set: { linkCodeHash: hashSecurityAnswer(linkCode), linkCodeSentAt: null } }
+  );
+  if (!stored?.modifiedCount) throw claimError("CLAIM_CLOSED");
+  return linkCode;
+}
+
+/**
+ * Envoie le lien ET son code, dans un seul SMS, après le commit. Un échec est
+ * journalisé : l'expéditeur peut le renvoyer.
+ */
 async function sendLinkAfterCommit({ tx, token, recipientPhoneE164, senderName }) {
   try {
     const out = await sms.sendClaimLink({
       mode: tx.mode,
       phoneE164: recipientPhoneE164,
       token,
+      code: await prepareLinkCode(tx),
       senderFirstName: rules.firstNameOf(senderName),
       amountLabel: `${decToNumber(tx.amountTarget) ?? ""} ${tx.currencyTarget || tx.localCurrencySymbol || ""}`.trim(),
     });
     if (out?.sent) {
-      await ClaimModel().updateOne({ transaction: tx._id }, { $set: { linkSmsSentAt: new Date(), linkSmsFailedAt: null } });
+      const sentAt = new Date();
+      // Seul le backend, qui compose le SMS, sait si le code y figure : sans sa
+      // confirmation (ancienne version), la page garde « Envoyer le code ».
+      const codeIncluded = out.codeIncluded === true;
+      await ClaimModel().updateOne(
+        { transaction: tx._id },
+        { $set: { linkSmsSentAt: sentAt, linkSmsFailedAt: null, linkCodeSentAt: codeIncluded ? sentAt : null } }
+      );
+      if (!codeIncluded) {
+        logger.warn("[claim] SMS du lien parti INCOMPLET (sans ses six chiffres) — CONSÉQUENCE : le destinataire doit demander un second SMS", {
+          transactionId: String(tx._id),
+          action: "mettre à jour paynoval-backend",
+        });
+      }
     }
     return out;
   } catch (err) {
@@ -205,6 +240,8 @@ async function inspect(token, { now = Date.now() } = {}) {
     // La question n'est montrée que tant que le lien est utilisable.
     securityQuestion: blocker ? null : tx?.securityQuestion || null,
     phoneLast4: claim.recipientPhoneLast4 || null,
+    // Le code est-il dans le SMS du lien ? La page saute alors son envoi.
+    codeInLinkSms: Boolean(claim.linkCodeSentAt),
     expiresAt: claim.expiresAt,
     attemptsLeft: Math.max(0, rules.MAX_FAILED_ATTEMPTS - Number(claim.failedAttempts || 0)),
     sandbox: claim.mode === "sandbox",
@@ -216,7 +253,11 @@ async function inspect(token, { now = Date.now() } = {}) {
   };
 }
 
-/** Envoie un code SMS au numéro du destinataire (et à lui seul). */
+/**
+ * Envoie un code SMS au numéro du destinataire (et à lui seul). SECOURS depuis
+ * le 2026-12-27 : le code arrive avec le lien. Les deux codes sont acceptés,
+ * demander celui-ci n'invalide pas celui du premier SMS.
+ */
 async function requestCode(token, { now = Date.now() } = {}) {
   const claim = await loadClaim(token, { withSecrets: true });
   if (!claim) throw claimError("CLAIM_NOT_FOUND");
@@ -308,12 +349,20 @@ async function registerFailure(claim, tx, attempt) {
   return 0;
 }
 
+/**
+ * Le code du SMS du lien (vit avec le lien, dont l'échéance est contrôlée par
+ * `claimBlocker`) ou celui demandé depuis la page (dix minutes).
+ */
+function codeMatches({ claim, code, now }) {
+  if (!rules.isWellFormedOtp(code)) return false;
+  const typed = String(code);
+  if (claim.linkCodeHash && verifySecurityAnswerHash(typed, claim.linkCodeHash)) return true;
+  return !rules.otpExpired({ claim, now }) && verifySecurityAnswerHash(typed, claim.otpHash);
+}
+
 /** Vérifie les deux preuves, sans rien écrire. */
 function proofsMatch({ claim, tx, answer, code, now }) {
-  const codeOk =
-    rules.isWellFormedOtp(code) &&
-    !rules.otpExpired({ claim, now }) &&
-    verifySecurityAnswerHash(String(code), claim.otpHash);
+  const codeOk = codeMatches({ claim, code, now });
   const storedAnswer = String(tx?.securityAnswerHash || "") || String(tx?.securityCode || "");
   const answerOk = Boolean(storedAnswer) && verifySecurityAnswerHash(String(answer || ""), storedAnswer);
   // Les deux sont évaluées : la réponse ne révèle pas laquelle des deux est fausse.
@@ -359,7 +408,7 @@ async function claim({ token, answer, code, now = Date.now() }) {
 
   const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now });
   if (blocker) throw claimError(blocker);
-  if (!doc.otpHash) throw claimError("OTP_REQUIRED");
+  if (!doc.otpHash && !doc.linkCodeHash) throw claimError("OTP_REQUIRED");
 
   const attempt = await reserveAttempt(doc);
 
@@ -371,8 +420,10 @@ async function claim({ token, answer, code, now = Date.now() }) {
 
   /**
    * IDENTITÉ EXIGÉE (2026-12-15) : les preuves sont bonnes, mais l'argent ne
-   * part qu'après la vérification d'identité. Le code est consommé (il ne
-   * resservira pas) ; la page enchaîne sur `/identity/start`.
+   * part qu'après la vérification d'identité. Un code demandé depuis la page
+   * est consommé ; celui du SMS du lien reste valable avec le lien, sinon une
+   * vérification reprise après 30 minutes obligerait à un second SMS. La page
+   * enchaîne sur `/identity/start`.
    */
   if (doc.identityCheck?.required === true && doc.identityCheck?.status !== IDENTITY_STATUSES.APPROVED) {
     await ClaimModel().updateOne(
@@ -409,7 +460,7 @@ async function lockAndRelease({ doc, tx, now }) {
   // Usage unique du lien, et le code ne resservira pas.
   await ClaimModel().updateOne(
     { _id: doc._id },
-    { $set: { status: CLAIM_STATUSES.CLAIMED, claimedAt: new Date(now), otpHash: null, sandboxOtp: null } }
+    { $set: { status: CLAIM_STATUSES.CLAIMED, claimedAt: new Date(now), otpHash: null, linkCodeHash: null, sandboxOtp: null } }
   );
 
   const execution = await release(doc.transaction);
@@ -433,19 +484,17 @@ async function refuse({ token, code, now = Date.now() }) {
 
   const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now });
   if (blocker) throw claimError(blocker);
-  if (!doc.otpHash) throw claimError("OTP_REQUIRED");
+  if (!doc.otpHash && !doc.linkCodeHash) throw claimError("OTP_REQUIRED");
 
   const attempt = await reserveAttempt(doc);
-  const codeOk =
-    rules.isWellFormedOtp(code) && !rules.otpExpired({ claim: doc, now }) && verifySecurityAnswerHash(String(code), doc.otpHash);
-  if (!codeOk) {
+  if (!codeMatches({ claim: doc, code, now })) {
     const attemptsLeft = await registerFailure(doc, tx, attempt);
     throw claimError(attemptsLeft ? "CLAIM_PROOF_INVALID" : "CLAIM_LOCKED", { attemptsLeft });
   }
 
   const won = await ClaimModel().updateOne(
     { _id: doc._id, status: CLAIM_STATUSES.OPEN },
-    { $set: { status: CLAIM_STATUSES.REFUSED, refusedAt: new Date(now), otpHash: null, sandboxOtp: null } }
+    { $set: { status: CLAIM_STATUSES.REFUSED, refusedAt: new Date(now), otpHash: null, linkCodeHash: null, sandboxOtp: null } }
   );
   if (!won.modifiedCount) throw claimError("CLAIM_ALREADY_USED");
 
@@ -476,7 +525,7 @@ async function loadSandboxClaim({ transactionId, senderId }) {
   return doc;
 }
 
-/** Remplace le jeton : l'ancien lien cesse aussitôt de fonctionner. */
+/** Remplace le jeton : l'ancien lien cesse aussitôt de fonctionner (son code est remplacé à l'envoi). */
 async function rotateToken(doc) {
   const token = rules.newClaimToken();
   const updated = await ClaimModel().updateOne(

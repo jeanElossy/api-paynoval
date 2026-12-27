@@ -53,7 +53,7 @@ stub("../src/services/monerails/monerailsSync", { refreshWatchedOrder: () => {} 
 const service = require("../src/services/transferClaims/claimService");
 const { getTransactionController } = require("../src/services/transactions/handlers/getTransaction");
 
-const send = () => service.sendLinkAfterCommit({ tx: txDoc(), token: "t".repeat(43), recipientPhoneE164: "+2250100000000", senderName: "Awa" });
+const send = () => service.sendLinkAfterCommit({ tx: txDoc(), token: "t".repeat(16), recipientPhoneE164: "+2250100000000", senderName: "Awa" });
 async function readAs(userId) {
   const res = { status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
   await getTransactionController({ params: { id: TX }, userId }, res, (err) => { throw err; });
