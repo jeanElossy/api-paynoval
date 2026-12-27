@@ -339,6 +339,7 @@ Contrat et mise en service : [`../docs/architecture/payment-code-and-device-inte
 
 - `services/security/paymentCode.js` (décision pure + lecture) et `knownPayee.js` : refus `428 PAYMENT_CODE_REQUIRED` pour un bénéficiaire nouveau ou un cumul élevé sans code récent. Un code couvre UN paiement, 5 minutes.
 - Appelé DANS la transaction Mongo, après la réserve, aux trois sorties d'argent : toute nouvelle sortie doit le faire aussi. Hors transaction Mongo, contrôlé avant toute écriture, sauf rejeu d'un paiement déjà créé.
+- **Un seul geste (2026-12-27)** : `x-paynoval-signature-kind: code` ⇒ signature Ed25519 sans invite, acceptée seulement avec un prix bloqué ET un code de moins de 5 minutes donné pour CE paiement (`Device.paymentCodeDigest`, `transactionSignature.js#decideCodeSignature`). `req.sca.paymentDigest` est calculé dans les deux modes : un code lié à un autre paiement ne compte jamais.
 - **Devis rendu** : un refus À CONFIRMER (428) consommait le devis avant d'être levé ; le second envoi échouait, et le premier envoi vers un numéro mobile money ne pouvait jamais aboutir. `reopenRefusedQuote` (`transactions/shared/pricing.js`) le rend, après l'annulation de la transaction.
 - Une signature d'un appareil bloqué est refusée (`middleware/requireTransactionSignature.js`).
 - Gardes : `test/paymentCode.test.js`, `test/pricing/quoteConsumption.test.js`, `test-concurrency/paymentCode.concurrency.test.js`.

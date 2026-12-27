@@ -806,6 +806,7 @@ async function initiateInternal(req, res, next) {
           currency: currencySourceISO,
           transactionId,
           idempotencyKey: resolvePersistedIdempotencyKey(req, body),
+          digest: req.sca?.paymentDigest || null,
           session: txSession,
         });
       const assertWithinLimits = (transactionId = null) =>

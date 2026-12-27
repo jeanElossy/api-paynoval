@@ -83,10 +83,13 @@ const deviceSchema = new mongoose.Schema(
       algorithm: { type: String, default: null },
       enrolledAt: { type: Date, default: null },
       revokedAt: { type: Date, default: null },
+      /** Clé Ed25519 qui signe avec le code PayNoval (`transactionSignature.js`, 2026-12-27). */
+      codePublicKey: { type: String, default: null },
     },
 
-    /** Dernier code PayNoval saisi pour un paiement — écrit par paynoval-backend, LU ici. */
+    /** Dernier code PayNoval saisi pour un paiement, et lequel — écrits par paynoval-backend, LUS ici. */
     paymentCodeAt: { type: Date, default: null },
+    paymentCodeDigest: { type: String, default: null },
 
     notes: { type: String, trim: true, default: "", maxlength: 2000 },
   },

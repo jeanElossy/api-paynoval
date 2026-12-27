@@ -974,6 +974,7 @@ async function initiateOutboundExternal(req, res, next) {
           currency: currencySourceISO,
           transactionId,
           idempotencyKey: resolvePersistedIdempotencyKey(req, body),
+          digest: req.sca?.paymentDigest || null,
           session: txSession,
         });
       if (!txSession) {

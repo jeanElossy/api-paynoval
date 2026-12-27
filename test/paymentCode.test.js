@@ -92,8 +92,8 @@ describe("la garde", () => {
     const q = { select: () => q, session: () => q, lean: async () => value };
     return q;
   };
-  const deps = ({ codeAt = null, rows = [], seen = {} } = {}) => ({
-    Device: { findOne: (query) => ((seen.device = query), chain(codeAt ? { paymentCodeAt: codeAt } : null)) },
+  const deps = ({ codeAt = null, codeDigest, rows = [], seen = {} } = {}) => ({
+    Device: { findOne: (query) => ((seen.device = query), chain(codeAt ? { paymentCodeAt: codeAt, paymentCodeDigest: codeDigest } : null)) },
     Transaction: { find: () => chain(rows), exists: async (q) => ((seen.exists = q), seen.already === true ? { _id: "x" } : null) },
     CagnotteSettlement: { find: () => chain([]) },
   });
@@ -112,6 +112,14 @@ describe("la garde", () => {
     await call({}, { deps: deps({ codeAt: ago(MIN), seen }) });
     assert.deepEqual(seen.device, { _id: DEVICE, user: USER });
     await assert.rejects(call({ deviceId: { $ne: null } }, { deps: deps({ codeAt: ago(MIN) }) }), /code PayNoval/);
+  });
+
+  it("⚠️ un code donné pour UN paiement précis n'en confirme aucun autre", async () => {
+    const named = (digest) => call({ digest }, { deps: deps({ codeAt: ago(MIN), codeDigest: "a".repeat(64) }) });
+    await named("a".repeat(64));
+    for (const digest of ["b".repeat(64), null, undefined]) await assert.rejects(named(digest), (e) => e.code === "PAYMENT_CODE_REQUIRED");
+    // Code saisi sans nommer de paiement (app d'avant le 2026-12-27, cagnotte) : inchangé.
+    await call({ digest: "b".repeat(64) }, { deps: deps({ codeAt: ago(MIN) }) });
   });
 
   it("l'opération en cours, déjà écrite, n'use pas son propre code", async () => {
