@@ -95,7 +95,19 @@ function resolveUserId(req) {
  * indépendamment de la variable d'environnement — voir `transactionsRoutes`.
  */
 function idempotencyIsRequired() {
-  return String(process.env.IDEMPOTENCY_REQUIRED || "false").toLowerCase() === "true";
+  const raw = process.env.IDEMPOTENCY_REQUIRED;
+  if (raw != null && String(raw).trim() !== "") {
+    return String(raw).toLowerCase() === "true";
+  }
+  /**
+   * Non configurée (2026-12-29) : EXIGÉE sur un serveur déployé
+   * (`NODE_ENV=production`), SOUPLE en développement et en test. Fail-closed :
+   * une variable oubliée en production ne doit pas laisser créer un virement
+   * sans clé d'idempotence (pratique de Wise sur la création). Sur Render la
+   * variable est déjà posée à `true` : ce défaut ne change rien, il protège un
+   * futur déploiement.
+   */
+  return String(process.env.NODE_ENV || "").toLowerCase() === "production";
 }
 
 /**
