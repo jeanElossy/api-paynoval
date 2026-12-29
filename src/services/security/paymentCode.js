@@ -45,7 +45,14 @@ const REASON = Object.freeze({ NEW_PAYEE: "newPayee", AMOUNT: "amount" });
 /** Participations sans personne devant l'écran : mandat déjà confirmé par le code, compte de démonstration préparé. */
 const PAYMENT_CODE_EXEMPTIONS = Object.freeze(["recurring_mandate", "demo_seed"]);
 
-const isPaymentCodeEnforced = (env = process.env) => env.PAYMENT_CODE_ENFORCED === "true";
+const isPaymentCodeEnforced = (env = process.env) => {
+  const raw = env.PAYMENT_CODE_ENFORCED;
+  if (raw != null && String(raw).trim() !== "") return String(raw).toLowerCase() === "true";
+  // Non configurée (2026-12-29) : EXIGÉ sur un serveur déployé (`NODE_ENV=production`),
+  // souple en développement et en test. Fail-closed. Déjà posée à `true` sur Render :
+  // ce défaut ne change rien aujourd'hui, il protège un futur déploiement.
+  return String(env.NODE_ENV || "").toLowerCase() === "production";
+};
 
 const timeOf = (value) => {
   const at = value ? new Date(value).getTime() : NaN;
