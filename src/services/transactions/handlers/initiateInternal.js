@@ -16,6 +16,7 @@ const { openStepUpReview } = require("../../risk/stepUpReview");
 const { getLimitService } = require("../../limits/limitService");
 const { assertPaymentCode, isPaymentCodeEnforced } = require("../../security/paymentCode");
 const { hasPaidReceiver } = require("../../security/knownPayee");
+const { assertSameRecipient } = require("../../../middleware/resolveRecipientAccount");
 const { operationsOfTransaction, railOfTransaction } = require("../../limits/limitUsage");
 const { publishDomainEvent } = require("../../events/publisher");
 
@@ -378,6 +379,7 @@ async function initiateInternal(req, res, next) {
     if (!receiver || !isCounterpartyInScope(senderUser, receiver)) {
       throw createError(404, "Destinataire introuvable");
     }
+    assertSameRecipient(recipientInfo, receiver);
 
     if (String(receiver._id) === senderId) {
       throw createError(400, "Auto-transfert impossible");
