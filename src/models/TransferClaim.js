@@ -76,6 +76,9 @@ const schema = new mongoose.Schema(
     // Renvois du lien par l'expéditeur (2026-12-16) : compteur et horodatage.
     linkResendCount: { type: Number, default: 0, min: 0 },
     linkLastResentAt: { type: Date, default: null },
+    // Renvois par l'équipe (2026-12-30) : comptés à part, l'agent est gardé.
+    staffResendCount: { type: Number, default: 0, min: 0 },
+    staffLastResentBy: { type: mongoose.Schema.Types.ObjectId, default: null },
     claimedAt: { type: Date, default: null },
     /**
      * Identité du destinataire (2026-12-15, `recipientIdentityRules.js`) :
@@ -112,6 +115,10 @@ schema.index({ tokenHash: 1 }, { unique: true });
 // numéro ? (`services/payoutRecipients/newRecipientGuard.js`). Index à poser
 // par `npm run indexes:apply` — le démarrage le signale tant qu'il manque.
 schema.index({ sender: 1, mode: 1, recipientPhoneE164: 1 }, { name: "claim_sender_recipient_phone" });
+
+// Listes du back-office (2026-12-30) : par état, les plus récents d'abord.
+schema.index({ status: 1, createdAt: -1 });
+schema.index({ createdAt: -1 });
 
 schema.pre("validate", function () {
   // Un code en clair n'a rien à faire sur un lien qui porte de l'argent réel.

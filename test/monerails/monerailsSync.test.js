@@ -475,6 +475,7 @@ test("le démarrage lance la relecture des ordres récents, l'arrêt la coupe", 
   const worker = startMonerailsSyncWorker({
     env: { APP_ENV: "staging", MONERAILS_API_KEY: "mr_test_abcdefghijklmnop" },
     runOnce: async () => {},
+    runCosts: async () => {},
     recentMs: 5,
     runRecent: () => { runs += 1; },
   });

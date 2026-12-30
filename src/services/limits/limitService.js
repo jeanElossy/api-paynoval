@@ -29,28 +29,38 @@ const { LIMIT_CODES, LimitError, describeLimitRefusal, describeUsage, evaluateLi
 const { computeUsage, loadUsageRows } = require("./limitUsage");
 const { applyNewPhone, describeNewPhone, readNewPhone, withNewPhone } = require("./newPhoneLimit");
 const { getLimitPolicyService } = require("./limitPolicyService");
-const { readAccountLimits, applyAccountLimits } = require("./accountLimits");
+const { readAccountLimits, applyAccountLimits, applyReviewLimits } = require("./accountLimits");
 
 /**
  * Ce que le COMPTE change aux plafonds, lu dans la base Users (écrite par le
- * backend) : ses plafonds propres, et la période d'un nouveau téléphone. Lecture native, projection minimale. Introuvable ou illisible ⇒
- * lève : l'appelant refuse (règle B.2).
+ * backend) : ses plafonds propres, la période d'un nouveau téléphone, et la
+ * réduction décidée par la conformité (`ClientRiskProfile.restricted`). Lecture
+ * native, projection minimale. Introuvable ou illisible ⇒ lève : l'appelant
+ * refuse (règle B.2). Un client pas encore noté n'a pas de réduction.
  */
 async function defaultLoadAccount(userId) {
   const { getUsersConn } = require("../../config/db");
   const mongoose = require("mongoose");
   const unreadable = () => Object.assign(new Error("Compte illisible pour ses plafonds."), { code: "LIMIT_ACCOUNT_UNREADABLE" });
   if (!mongoose.isValidObjectId(String(userId))) throw unreadable();
-  const doc = await getUsersConn()
-    .collection("users")
-    .findOne({ _id: new mongoose.Types.ObjectId(String(userId)) }, { projection: { limits: 1, currency: 1, newPhoneSince: 1, newPhoneUntil: 1 } });
-  if (!doc) throw unreadable();
+  const _id = new mongoose.Types.ObjectId(String(userId));
+  const conn = getUsersConn();
+  const [doc, risk] = await Promise.all([
+    conn.collection("users").findOne({ _id }, { projection: { limits: 1, currency: 1, newPhoneSince: 1, newPhoneUntil: 1 } }),
+    conn.collection("clientriskprofiles").findOne({ user: _id }, { projection: { restricted: 1 } }),
+  ]);
+  if (!doc || (risk && typeof risk.restricted !== "boolean")) throw unreadable();
   return {
+    restricted: Boolean(risk?.restricted),
     limits: readAccountLimits(doc.limits, doc.currency),
     newPhoneSince: doc.newPhoneSince ?? null,
     newPhoneUntil: doc.newPhoneUntil ?? null,
   };
 }
+
+/** Politique, puis plafonds du compte, puis réduction : le refus et l'écran lisent la même valeur. */
+const effectiveLimit = (policyLimit, account) =>
+  applyReviewLimits(applyAccountLimits(policyLimit, account?.limits ?? null), policyLimit, account?.restricted === true);
 
 function defaultModels() {
   const { getTxConn } = require("../../config/db");
@@ -82,7 +92,7 @@ function createLimitService({ policyService = null, models = null, now = () => D
     const op = resolveOperation(operation, rail);
     const policyLimit = resolveLimit(active.limits, { operation: op, rail, currency });
     const account = await loadAccount(userId);
-    const limit = applyAccountLimits(policyLimit, account?.limits ?? null);
+    const limit = effectiveLimit(policyLimit, account);
 
     const { Transaction, CagnotteSettlement } = resolveModels();
     const at = now();
@@ -124,7 +134,7 @@ function createLimitService({ policyService = null, models = null, now = () => D
     for (const operation of OPERATIONS) {
       for (const rail of RAILS_BY_OPERATION[operation]) {
         if (!active.limits?.[operation]?.[rail]?.[iso]) continue;
-        const limit = applyAccountLimits(resolveLimit(active.limits, { operation, rail, currency: iso }), account?.limits ?? null);
+        const limit = effectiveLimit(resolveLimit(active.limits, { operation, rail, currency: iso }), account);
         const usage = computeUsage(rows, { operation, rail, currency: iso, now: at });
         // The screen says WHERE each ceiling comes from ("set for your account").
         limits.push({ ...withNewPhone(describeUsage(limit, usage), newPhone), sources: limit.sources });

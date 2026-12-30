@@ -200,6 +200,10 @@ function registerTransactionModels(conn) {
   require("../models/RiskPolicyVersion")(conn);
   // Déclarations réglementaires (EFTR à CANAFE, 2026-12-16) : index unique par obligation.
   require("../models/RegulatoryReport")(conn);
+  // Coût facturé par le prestataire (2026-12-30) : index unique par opération.
+  require("../models/ProviderCost")(conn);
+  // Protection des fonds clients (2026-12-30) : un total par jour et par devise, un relevé vivant par compte.
+  require("../models/safeguarding")(conn);
 
   /**
    * ⚠️ Ces deux modèles étaient chargés dans des `try {} catch {}` VIDES.

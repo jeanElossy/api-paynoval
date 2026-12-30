@@ -42,7 +42,11 @@ const {
 const { listAmlLogs } = require("../controllers/internalAdminAmlLogs.controller");
 
 const riskAdmin = require("../controllers/internalAdminRisk.controller");
+const safeguarding = require("../controllers/internalSafeguarding.controller");
+const backoffice = require("../controllers/internalBackoffice.controller");
 const regulatory = require("../controllers/internalAdminRegulatory.controller");
+const providerCosts = require("../controllers/internalProviderCosts.controller");
+const transferClaims = require("../controllers/internalTransferClaims.controller");
 
 const router = express.Router();
 
@@ -86,6 +90,27 @@ router.get(
   verifyInternalToken,
   getInternalVaultPositions
 );
+
+// Extrait du grand livre pour le comptable, et parcours client en comptes seulement.
+router.get("/internal/admin/ledger-export", verifyInternalToken, backoffice.ledgerExport);
+router.post("/internal/admin/transfer-activity", verifyInternalToken, backoffice.transferActivity);
+
+// Protection des fonds clients : total dû figé chaque jour, relevés de banque à deux personnes.
+router.get("/internal/admin/safeguarding", verifyInternalToken, safeguarding.overview);
+router.post("/internal/admin/safeguarding/daily", verifyInternalToken, safeguarding.runDaily);
+router.post("/internal/admin/safeguarding/accounts", verifyInternalToken, safeguarding.proposeAccount);
+router.post("/internal/admin/safeguarding/accounts/:id/:decision", verifyInternalToken, safeguarding.decideAccount);
+router.post("/internal/admin/safeguarding/statements", verifyInternalToken, safeguarding.enterStatement);
+router.post("/internal/admin/safeguarding/statements/:id/:decision", verifyInternalToken, safeguarding.decideStatement);
+router.post("/internal/admin/safeguarding/gaps", verifyInternalToken, safeguarding.explainGap);
+
+// Transferts par lien SMS : état du lien et renvoi demandé par le support.
+router.get("/internal/admin/transfer-claims", verifyInternalToken, transferClaims.list);
+router.post("/internal/admin/transfer-claims/:transactionId/resend", verifyInternalToken, transferClaims.resend);
+
+// Solde de l'entreprise chez le prestataire, et marge une fois son coût déduit.
+router.get("/internal/admin/treasury/provider-balance", verifyInternalToken, providerCosts.getProviderBalance);
+router.get("/internal/admin/treasury/provider-margin", verifyInternalToken, providerCosts.getProviderMargin);
 
 router.get(
   "/internal/admin/transactions",
@@ -164,8 +189,11 @@ router.get("/internal/admin/accounts/:userId/closure-check", verifyInternalToken
 router.get("/internal/admin/review-cases", verifyInternalToken, riskAdmin.listReviewCases);
 router.post("/internal/admin/review-cases/:transactionId/decide", verifyInternalToken, riskAdmin.decideReviewCase);
 router.get("/internal/admin/reports/period", verifyInternalToken, getInternalPeriodReport);
+router.post("/internal/admin/client-risk-signals", verifyInternalToken, riskAdmin.clientRiskSignals);
 router.get("/internal/admin/risk-policy", verifyInternalToken, riskAdmin.listRiskPolicies);
 router.post("/internal/admin/risk-policy", verifyInternalToken, riskAdmin.proposeRiskPolicy);
+// Avant la route à deux paramètres : « test » n'est pas un numéro de version.
+router.post("/internal/admin/risk-policy/test", verifyInternalToken, backoffice.testRiskPolicy);
 router.post("/internal/admin/risk-policy/:version/:decision", verifyInternalToken, riskAdmin.decideRiskPolicy);
 
 // Déclarations réglementaires (télévirements internationaux à CANAFE, 2026-12-16).

@@ -91,4 +91,30 @@ function applyAccountLimits(limit, account) {
   return out;
 }
 
-module.exports = { readAccountLimits, applyAccountLimits, DIMENSIONS };
+/**
+ * Part des plafonds de la politique laissée à un client dont la conformité doit
+ * revoir le dossier. L'Autorité bancaire européenne recommande ces restrictions
+ * ciblées plutôt que la fermeture du compte (EBA/GL/2023/04, § 20). Valeur de
+ * départ, à confirmer par la conformité.
+ */
+const REVIEW_SHARE = 0.5;
+
+/**
+ * S'applique APRÈS les plafonds du compte, relèvements approuvés compris : un
+ * fait nouveau grave l'emporte sur une approbation plus ancienne. La source dite
+ * au client est celle de tout plafond de compte : rien ne révèle une revue.
+ */
+function applyReviewLimits(limit, policyLimit, underReview) {
+  if (!underReview) return limit;
+  const out = { ...limit, sources: { ...limit.sources } };
+  for (const [key] of DIMENSIONS) {
+    const reduced = Math.floor(policyLimit[key] * REVIEW_SHARE);
+    if (reduced < out[key]) {
+      out[key] = reduced;
+      out.sources[key] = "account";
+    }
+  }
+  return out;
+}
+
+module.exports = { readAccountLimits, applyAccountLimits, applyReviewLimits, DIMENSIONS, REVIEW_SHARE };

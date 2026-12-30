@@ -14,7 +14,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { readAccountLimits, applyAccountLimits } = require("../../src/services/limits/accountLimits");
+const { readAccountLimits, applyAccountLimits, applyReviewLimits, REVIEW_SHARE } = require("../../src/services/limits/accountLimits");
 const { createLimitService } = require("../../src/services/limits/limitService");
 const { DEFAULT_LIMITS } = require("../../src/services/limits/limitCatalog");
 
@@ -90,4 +90,46 @@ test("'Mes plafonds' shows the account cap and its source — the screen and the
 test("unreadable account limits ⇒ the check throws (the AML middleware refuses in 503)", async () => {
   const s = service(async () => { throw new Error("users db down"); });
   await assert.rejects(s.checkLimit({ userId: "u", operation: "WITHDRAW", rail: "mobilemoney", currency: "XOF", amount: 1 }));
+});
+
+// ── Revue de conformité : plafonds réduits (2026-12-30) ─────────────────────
+
+const RAW = { perTransaction: 1_000_000, daily: 9_000_000, monthly: 90_000_000, currency: "XOF", revision: 2, updatedBy: "a", approvedBy: "b", approvedAt: new Date(), approvedRevision: 2 };
+const reviewed = (restricted, raw = null) => createLimitService({
+  now: () => Date.parse("2026-12-30T12:00:00Z"),
+  loadAccount: async () => ({ limits: raw && readAccountLimits(raw, "XOF"), restricted }),
+  policyService: { getActivePolicy: async () => ({ limits: DEFAULT_LIMITS, version: 0, source: "default" }) },
+  models: { Transaction: { find: () => ({ select: () => ({ lean: async () => [] }) }) }, CagnotteSettlement: null },
+});
+const half = Math.floor(DEFAULT_LIMITS.WITHDRAW.mobilemoney.XOF.perTransaction * REVIEW_SHARE);
+const withdraw = (s, amount) => s.checkLimit({ userId: "u", operation: "WITHDRAW", rail: "mobilemoney", currency: "XOF", amount });
+
+test("en revue : l'opération au-dessus de la part réduite est refusée, la même passe sans revue", async () => {
+  assert.equal((await withdraw(reviewed(true), half)).allowed, true);
+  const refused = await withdraw(reviewed(true), half + 1);
+  assert.deepEqual([refused.allowed, refused.code, refused.limit], [false, "LIMIT_PER_TRANSACTION", half]);
+  assert.equal((await withdraw(reviewed(false), half + 1)).allowed, true);
+});
+
+test("en revue : l'écran et le refus disent le même chiffre, sur toutes les opérations", async () => {
+  const { limits } = await reviewed(true).describeLimits({ userId: "u", currency: "XOF" });
+  for (const row of limits) {
+    const policy = DEFAULT_LIMITS[row.operation][row.rail].XOF;
+    assert.equal(row.perTransaction, Math.floor(policy.perTransaction * REVIEW_SHARE));
+    assert.equal(row.daily.limit, Math.floor(policy.rolling24h * REVIEW_SHARE));
+    assert.equal(row.monthly.limit, Math.floor(policy.rolling30d * REVIEW_SHARE));
+  }
+});
+
+test("en revue : un relèvement approuvé ne protège pas, un plafond plus bas reste le plus bas", () => {
+  const raised = applyAccountLimits(POLICY, readAccountLimits(RAW, "XOF"));
+  assert.equal(applyReviewLimits(raised, POLICY, true).rolling24h, Math.floor(POLICY.rolling24h * REVIEW_SHARE));
+  const lowered = applyAccountLimits(POLICY, readAccountLimits({ daily: 10, currency: "XOF", revision: 1 }, "XOF"));
+  assert.equal(applyReviewLimits(lowered, POLICY, true).rolling24h, 10);
+});
+
+test("rien de ce que lit le client ne révèle une revue", async () => {
+  const seen = JSON.stringify([await reviewed(true).describeLimits({ userId: "u", currency: "XOF" }), await withdraw(reviewed(true), half + 1)]);
+  assert.match(seen, /"account"/);
+  assert.doesNotMatch(seen, /restrict|review|risk|compliance/i);
 });

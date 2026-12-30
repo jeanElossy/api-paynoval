@@ -152,6 +152,42 @@ test("renvoi du lien : l'ancien lien ET l'ancien code ne valent plus rien", asyn
   assert.equal((await service.claim({ token, code, answer: "bleu" })).claimed, true);
 });
 
+test("renvoi par l'équipe : même numéro, compteur à part, lien bloqué jamais rouvert", async () => {
+  const AGENT = "6b062e76e0b4d44420143811";
+  const old = await sendLink();
+  claim.linkResendCount = 3;
+  const t0 = Date.now();
+
+  const out = await service.resendClaimLinkAsStaff({ transactionId: TX, staffId: AGENT, now: t0 });
+  assert.deepEqual(out, { sent: true, phoneLast4: "0001", resendsLeft: 2 });
+  assert.equal(smsSent.at(-1).phoneE164, "+2250700000001");
+  assert.notEqual(smsSent.at(-1).token, old.token);
+  assert.equal(claim.linkResendCount, 3, "les essais de l'expéditeur ne bougent pas");
+  assert.equal(String(claim.staffLastResentBy), AGENT);
+
+  const again = (at) => service.resendClaimLinkAsStaff({ transactionId: TX, staffId: AGENT, now: t0 + at });
+  await assert.rejects(again(1000), refusedWith("LINK_RESEND_COOLDOWN"));
+  await again(61_000);
+  await again(122_000);
+  await assert.rejects(again(200_000), refusedWith("LINK_RESEND_LIMIT"));
+
+  claim.staffResendCount = 0;
+  claim.status = "locked";
+  await assert.rejects(again(300_000), refusedWith("CLAIM_LOCKED"));
+  await assert.rejects(service.resendClaimLinkAsStaff({ transactionId: TX, staffId: "" }), refusedWith("CLAIM_NOT_FOUND"));
+});
+
+test("deux renvois simultanés, un client et un agent : un seul SMS part", async () => {
+  await sendLink();
+  smsSent = [];
+  const results = await Promise.allSettled([
+    service.resendClaimLink({ transactionId: TX, senderId: SENDER }),
+    service.resendClaimLinkAsStaff({ transactionId: TX, staffId: SENDER }),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(smsSent.length, 1);
+});
+
 test("secours : un code demandé depuis la page n'invalide pas celui du SMS, et expire en dix minutes", async () => {
   const { token, code } = await sendLink();
   await service.requestCode(token);

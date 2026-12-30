@@ -564,11 +564,11 @@ async function sandboxAnswerAsRecipient({ transactionId, senderId, answer, now =
 }
 
 /** Notre panne ne coûte pas un renvoi au client ; l'écart d'une minute demeure. */
-async function giveBackResend(doc) {
+async function giveBackResend(doc, counter) {
   try {
-    await ClaimModel().updateOne({ _id: doc._id, linkResendCount: { $gt: 0 } }, { $inc: { linkResendCount: -1 } });
+    await ClaimModel().updateOne({ _id: doc._id, [counter]: { $gt: 0 } }, { $inc: { [counter]: -1 } });
   } catch (err) {
-    logger.error("[claim] renvoi non rendu — CONSÉQUENCE : l'expéditeur perd un essai pour une panne qui n'est pas la sienne", {
+    logger.error("[claim] renvoi non rendu — CONSÉQUENCE : un renvoi est compté pour une panne qui est la nôtre", {
       claimId: String(doc._id),
       message: err?.message,
     });
@@ -598,16 +598,51 @@ async function resendClaimLink({ transactionId, senderId, now = Date.now() }) {
     .lean();
   if (!doc) throw claimError("CLAIM_NOT_FOUND");
 
+  return resendLink({ doc, now, by: "sender" });
+}
+
+/**
+ * RENVOI PAR L'ÉQUIPE (2026-12-30), à la demande du client. Mêmes gardes, même
+ * numéro ; un compteur à part, pour ne pas prendre les essais de l'expéditeur.
+ * Un lien bloqué, refusé ou expiré ne se rouvre pas.
+ */
+async function resendClaimLinkAsStaff({ transactionId, staffId, now = Date.now() }) {
+  if (!mongoose.isValidObjectId(String(transactionId)) || !mongoose.isValidObjectId(String(staffId))) {
+    throw claimError("CLAIM_NOT_FOUND");
+  }
+  const doc = await ClaimModel()
+    .findOne({ transaction: new mongoose.Types.ObjectId(String(transactionId)), mode: { $ne: "sandbox" } })
+    .select("+recipientPhoneE164")
+    .lean();
+  if (!doc) throw claimError("CLAIM_NOT_FOUND");
+
+  return resendLink({ doc, now, by: "staff", set: { staffLastResentBy: new mongoose.Types.ObjectId(String(staffId)) } });
+}
+
+/** Nouveau lien au numéro de l'initiation ; l'ancien ne vaut plus rien. */
+async function resendLink({ doc, now, by, set = {} }) {
+  const counter = rules.RESEND_COUNTERS[by];
+  const used = Number(doc[counter] || 0);
+
   const tx = await runtime.Transaction.findById(doc.transaction)
     .select("status mode amountTarget currencyTarget localCurrencySymbol senderName")
     .lean();
-  const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now }) || rules.linkResendBlocker({ claim: doc, now });
+  const blocker = rules.claimBlocker({ claim: doc, txStatus: tx?.status, now }) || rules.linkResendBlocker({ claim: doc, now, by });
   if (blocker) throw claimError(blocker);
 
-  // Réservation du renvoi AVANT l'envoi (deux appuis simultanés ⇒ un seul renvoi).
+  /**
+   * Réservation du renvoi AVANT l'envoi : deux appuis simultanés, de la même
+   * personne ou de l'expéditeur et d'un agent, ne font qu'un renvoi.
+   */
   const reserved = await ClaimModel().updateOne(
-    { _id: doc._id, status: CLAIM_STATUSES.OPEN, linkResendCount: Number(doc.linkResendCount || 0) },
-    { $set: { linkLastResentAt: new Date(now) }, $inc: { linkResendCount: 1 } }
+    {
+      _id: doc._id,
+      status: CLAIM_STATUSES.OPEN,
+      linkLastResentAt: doc.linkLastResentAt || null,
+      // Champ absent d'un lien antérieur : `null` le trouve, pas `0`.
+      [counter]: doc[counter] ?? null,
+    },
+    { $set: { ...set, linkLastResentAt: new Date(now) }, $inc: { [counter]: 1 } }
   );
   if (!reserved.modifiedCount) throw claimError("LINK_RESEND_COOLDOWN");
 
@@ -619,14 +654,14 @@ async function resendClaimLink({ transactionId, senderId, now = Date.now() }) {
     senderName: tx?.senderName || "",
   });
   if (!out?.sent && doc.mode !== "sandbox") {
-    if (rules.smsSurelyNotSent(out?.reason)) await giveBackResend(doc);
+    if (rules.smsSurelyNotSent(out?.reason)) await giveBackResend(doc, counter);
     throw claimError("LINK_SMS_FAILED");
   }
 
   return {
     sent: out?.sent === true,
     phoneLast4: doc.recipientPhoneLast4 || null,
-    resendsLeft: Math.max(0, rules.MAX_LINK_RESENDS - (Number(doc.linkResendCount || 0) + 1)),
+    resendsLeft: Math.max(0, rules.MAX_LINK_RESENDS - (used + 1)),
   };
 }
 
@@ -812,6 +847,7 @@ async function completeIdentity({ token, now = Date.now(), env = process.env, de
 module.exports = {
   createClaim,
   resendClaimLink,
+  resendClaimLinkAsStaff,
   startIdentity,
   completeIdentity,
   identityConfigured,
