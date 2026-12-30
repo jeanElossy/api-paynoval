@@ -33,7 +33,7 @@ test("refus nommé, sans répéter la réponse", () => {
 });
 
 test("noms, e-mails et numéros des deux personnes, sans trou", () => {
-  assert.deepEqual(visibleFacts({ fullName: "Awa Koné", email: "a@b.c" }, null, { name: "Jo Ba", phone: "+1" }), ["Awa Koné", "a@b.c", "Jo Ba", "+1"]);
+  assert.deepEqual(visibleFacts({ fullName: "Awa Koné", email: "a@b.c" }, null, { name: "Jo Ba", phone: "+1", phoneNumber: "+2" }), ["Awa Koné", "a@b.c", "Jo Ba", "+1", "+2"]);
 });
 
 test("câblage : contrôlée avant le prix et avant l'empreinte, dans les deux parcours", () => {

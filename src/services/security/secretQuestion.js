@@ -85,6 +85,6 @@ function assertSecretQuestion({ question, answer, known }) {
 
 /** Noms, e-mails et numéros des deux personnes. */
 const visibleFacts = (...people) =>
-  people.filter(Boolean).flatMap((p) => [p.fullName, p.name, p.firstName, p.lastName, p.email, p.phone]).filter(Boolean);
+  people.filter(Boolean).flatMap((p) => [p.fullName, p.name, p.firstName, p.lastName, p.email, p.phone, p.phoneNumber]).filter(Boolean);
 
 module.exports = { ANSWER_MIN, assertSecretQuestion, visibleFacts, weakAnswer };
