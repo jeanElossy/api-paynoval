@@ -64,7 +64,21 @@
  * elle, se résout. La promesse d'origine reste rejetée, et le `await` que fait
  * `increment()` lèvera toujours — donc le repli mémoire s'applique comme prévu.
  * On supprime le crash, pas le signal.
+ *
+ * REDIS INJOIGNABLE DÈS LE DÉMARRAGE (2026-12-30, mesuré sur banc)
+ * ----------------------------------------------------------------
+ * La file ne se fermait qu'à la PREMIÈRE CONNEXION. Sans connexion, elle restait
+ * ouverte : chaque requête attendait la fin des tentatives d'ioredis, compteur après
+ * compteur, et `POST /transactions/initiate` ne répondait pas (rien après 8 s) alors
+ * que le journal annonçait « comptage en mémoire ». Deux bornes désormais :
+ *   • `failFast` : la file se ferme aussi au premier ÉCHEC de connexion ;
+ *   • `COMMAND_TIMEOUT_MS` : une commande sans réponse échoue (Redis figé).
+ * `failFast` ne concerne pas un client d'ABONNEMENT : son `SUBSCRIBE` doit pouvoir
+ * attendre la connexion.
  */
+
+/** Durée maximale d'une commande du client partagé (option ioredis `commandTimeout`). */
+const COMMAND_TIMEOUT_MS = 1000;
 
 /**
  * Ouvre la file d'attente hors ligne le temps de la connexion initiale, puis la
@@ -74,9 +88,22 @@
  * @param {object} [options]
  * @param {object} [options.logger]
  * @param {string} [options.label] Nom du service, pour le journal.
+ * @param {boolean} [options.failFast] Fermer aussi au premier échec de connexion.
  */
-function closeOfflineQueueWhenReady(client, { logger = null, label = "rate-limit" } = {}) {
+function closeOfflineQueueWhenReady(client, { logger = null, label = "rate-limit", failFast = false } = {}) {
   if (!client || typeof client.once !== "function") return client;
+
+  if (failFast) {
+    // `close` : ioredis l'émet à chaque connexion perdue, échec initial compris.
+    client.once("close", () => {
+      if (!client.options || client.options.enableOfflineQueue === false) return;
+      client.options.enableOfflineQueue = false;
+      logger?.warn?.(
+        `[${label}] Redis injoignable au démarrage — file d'attente fermée : les commandes ` +
+          "échouent tout de suite au lieu de suspendre les requêtes, jusqu'à la connexion."
+      );
+    });
+  }
 
   client.once("ready", () => {
     try {
@@ -133,6 +160,7 @@ function makeStoreStartupSafe(store, client, options = {}) {
 }
 
 module.exports = {
+  COMMAND_TIMEOUT_MS,
   closeOfflineQueueWhenReady,
   neutralizeScriptLoadRejections,
   makeStoreStartupSafe,

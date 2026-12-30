@@ -120,6 +120,7 @@ const {
  * démarrage, en production.
  */
 const {
+  COMMAND_TIMEOUT_MS,
   closeOfflineQueueWhenReady,
   neutralizeScriptLoadRejections,
 } = require("./services/redisStoreSafety");
@@ -866,12 +867,13 @@ if (redisConn.url && RedisStore && Redis) {
      */
     enableOfflineQueue: true,
     maxRetriesPerRequest: 2,
+    commandTimeout: COMMAND_TIMEOUT_MS,
     connectTimeout: 5000,
     keepAlive: 30000,
     ...(redisUrl.startsWith("rediss://") ? { tls: {} } : {}),
   });
 
-  closeOfflineQueueWhenReady(redisClient, { logger, label: "rate-limit" });
+  closeOfflineQueueWhenReady(redisClient, { logger, label: "rate-limit", failFast: true });
 
   /**
    * ⚠️ UN SEUL CLIENT REDIS PAR PROCESSUS (invariant A8).
@@ -1336,7 +1338,8 @@ async function bootstrap() {
            * On rouvre donc la file pour la durée de la connexion, puis on la
            * referme — exactement le traitement du client principal.
            */
-          riskSubscriber = redisClient.duplicate({ enableOfflineQueue: true });
+          // Sans délai par commande : un abonnement peut attendre la connexion.
+          riskSubscriber = redisClient.duplicate({ enableOfflineQueue: true, commandTimeout: undefined });
 
           closeOfflineQueueWhenReady(riskSubscriber, {
             logger,
@@ -1398,7 +1401,7 @@ async function bootstrap() {
 
       if (redisClient && Redis) {
         try {
-          pricingSubscriber = redisClient.duplicate({ enableOfflineQueue: true });
+          pricingSubscriber = redisClient.duplicate({ enableOfflineQueue: true, commandTimeout: undefined });
 
           closeOfflineQueueWhenReady(pricingSubscriber, {
             logger,

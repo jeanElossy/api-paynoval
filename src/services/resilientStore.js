@@ -47,6 +47,13 @@
 
 const DEFAULT_COOLDOWN_MS = 10_000;
 
+/**
+ * Attente maximale du magasin principal (2026-12-30). Un magasin qui ne RÉPOND PAS
+ * n'échoue pas : sans borne, la requête attendait avec lui et le repli ne servait
+ * jamais. Redis répond en quelques millisecondes ; au-delà, on compte en mémoire.
+ */
+const DEFAULT_TIMEOUT_MS = 500;
+
 /** Une erreur toutes les N ms au plus : une panne ne doit pas noyer les journaux. */
 const DEFAULT_LOG_EVERY_MS = 30_000;
 
@@ -63,6 +70,7 @@ function createResilientStore({
   fallback,
   logger = null,
   cooldownMs = DEFAULT_COOLDOWN_MS,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   logEveryMs = DEFAULT_LOG_EVERY_MS,
   now = () => Date.now(),
 } = {}) {
@@ -73,6 +81,19 @@ function createResilientStore({
   let degradedUntil = 0;
   let lastLoggedAt = 0;
   let failures = 0;
+
+  /** `promise`, ou un échec si elle n'a pas répondu à temps. */
+  async function answeredInTime(promise) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`sans réponse après ${timeoutMs} ms`)), timeoutMs);
+    });
+    try {
+      return await Promise.race([promise, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function isDegraded() {
     return now() < degradedUntil;
@@ -104,7 +125,7 @@ function createResilientStore({
   async function call(method, args, { fallbackValue } = {}) {
     if (!isDegraded()) {
       try {
-        return await primary[method](...args);
+        return await answeredInTime(primary[method](...args));
       } catch (err) {
         noteFailure(method, err);
       }
@@ -169,4 +190,5 @@ module.exports = {
   createResilientStore,
   DEFAULT_COOLDOWN_MS,
   DEFAULT_LOG_EVERY_MS,
+  DEFAULT_TIMEOUT_MS,
 };

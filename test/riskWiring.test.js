@@ -157,7 +157,8 @@ test("le moteur de risque est amorcé au démarrage, avec un abonné DÉDIÉ", (
    * La propriété testée ici — un client DÉDIÉ, jamais celui de la limitation —
    * est inchangée. Voir `test/riskSubscriberWiring.test.js`.
    */
-  assert.match(server, /redisClient\.duplicate\(\{\s*enableOfflineQueue:\s*true\s*\}\)/);
+  // 2026-12-30 : l'abonné n'hérite pas non plus du délai par commande du client partagé.
+  assert.match(server, /redisClient\.duplicate\(\{\s*enableOfflineQueue:\s*true,\s*commandTimeout:\s*undefined\s*\}\)/);
 });
 
 test("un amorçage raté ne bloque PAS le démarrage", () => {
