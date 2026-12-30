@@ -154,6 +154,7 @@ const requireAllowedRail = require("../middleware/requireAllowedRail");
  */
 const idempotency = require("../middleware/idempotency");
 const { settleInitiation } = require("../services/transactions/shared/initiationFacts");
+const { resolveRecipientAccount } = require("../middleware/resolveRecipientAccount");
 
 const router = express.Router();
 
@@ -642,6 +643,8 @@ router.post(
   idempotency(),
   // Un fait, une valeur : AVANT toute normalisation et tout contrôle (2026-12-24).
   settleInitiation,
+  // Destinataire désigné par son compte : son e-mail est lu ici, avant tout contrôle (2026-12-29).
+  resolveRecipientAccount(),
   normalizeProviderRails,
   normalizeInitiateBody,
   cardCountry(),
