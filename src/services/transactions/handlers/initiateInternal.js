@@ -60,6 +60,8 @@ const {
 const DEFAULT_FEES_TREASURY_SYSTEM_TYPE = "FEES_TREASURY";
 const DEFAULT_FEES_TREASURY_LABEL = "PayNoval Fees Treasury";
 
+const { assertSecretQuestion, visibleFacts } = require("../../security/secretQuestion");
+
 const USER_CORRIDOR_SELECT = [
   "_id",
   ...USER_MODE_FIELDS,
@@ -384,6 +386,8 @@ async function initiateInternal(req, res, next) {
     if (String(receiver._id) === senderId) {
       throw createError(400, "Auto-transfert impossible");
     }
+
+    assertSecretQuestion({ question: q, answer: aRaw, known: visibleFacts(senderUser, receiver) });
 
     const senderEligibility = assertUserCanTransact(senderUser, {
       roleLabel: "expéditeur",

@@ -94,6 +94,8 @@ const { resolvePersistedIdempotencyKey } = require("../../../utils/idempotencyKe
 const DEFAULT_FEES_TREASURY_SYSTEM_TYPE = "FEES_TREASURY";
 const DEFAULT_FEES_TREASURY_LABEL = "PayNoval Fees Treasury";
 
+const { assertSecretQuestion, visibleFacts } = require("../../security/secretQuestion");
+
 const USER_CORRIDOR_SELECT = [
   ...USER_MODE_FIELDS,
   "_id",
@@ -631,6 +633,11 @@ async function initiateOutboundExternal(req, res, next) {
         ? resolvePayoutRecipientName({ operationType, body, senderUser })
         : null;
     if (payoutRecipientName) externalRecipientMeta.recipientName = payoutRecipientName;
+
+    if (questionExigee) {
+      const beneficiary = { name: externalRecipientMeta.recipientName, phone: externalRecipientMeta.phoneNumber };
+      assertSecretQuestion({ question: q, answer: aRaw, known: visibleFacts(senderUser, beneficiary, interacContact) });
+    }
 
     const {
       country: resolvedCountry,
