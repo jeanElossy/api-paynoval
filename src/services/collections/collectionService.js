@@ -49,6 +49,7 @@ const { sanitizeMobileMoneyNextAction } = require("../transactions/providers/nex
 const { publishDomainEvent } = require("../events/publisher");
 const { sendMoneyAlert } = require("../../utils/alert");
 const { getProviderAdapter } = require("../../providers/providerSelector");
+const { phoneFingerprint, matchesPhone } = require("./payerPhone");
 const { readOperatorLimits, operatorAmountRefusal } = require("../limits/operatorAmountLimits");
 const { getCountryRegion } = require("../transactions/handlers/corridorValidation");
 
@@ -314,6 +315,70 @@ function getModel(conn) {
  * déjà : on rend alors l'état courant SANS rappeler le prestataire. Redemander
  * un prélèvement déjà demandé, c'est prélever deux fois le payeur.
  */
+/**
+ * Une clé d'idempotence rejouée doit porter le MÊME paiement. Sans ce contrôle,
+ * la seconde demande recevait « prélèvement demandé » alors que rien ne partait.
+ */
+function assertSamePayment(existant, demande) {
+  const memeNumero =
+    matchesPhone(existant.payerPhoneFingerprint, demande.phone) ??
+    norm(existant.payerPhoneLast4) === (demande.rail === "mobilemoney" ? last4(demande.phone) : "");
+
+  const identique =
+    existant.rail === demande.rail &&
+    existant.provider === demande.provider &&
+    existant.purpose === demande.purpose &&
+    Number(existant.amount) === demande.amount &&
+    existant.currency === demande.currency &&
+    norm(existant.target?.cagnotteId) === demande.cagnotteId &&
+    norm(existant.target?.cagnotteCode) === demande.cagnotteCode &&
+    memeNumero;
+
+  if (identique) return;
+
+  // 422 et non 409 : un 409 se lit « peut-être passé, garder la clé ».
+  throw new CollectionError(
+    422,
+    "IDEMPOTENCY_KEY_REUSED",
+    "Cette clé a déjà servi à un autre paiement. Recommencez avec une nouvelle demande."
+  );
+}
+
+/**
+ * NE JAMAIS DÉBITER CE QU'ON NE SAURA PAS CRÉDITER (2026-12-30).
+ *
+ * Le prix se calcule avec la fonction qui servira au règlement. Avant, 2 F
+ * payés vers une cagnotte en dollars étaient débités chez l'opérateur, puis
+ * refusés au crédit : l'invité perdait son argent.
+ */
+async function assertCreditable({ rail, provider, amount, currency, cagnotteCurrency, reference }) {
+  const { computeCagnottePricing, TX_TYPES } = require("../cagnotte/participationPricing");
+  try {
+    await computeCagnottePricing({
+      txType: TX_TYPES.PARTICIPATION,
+      method: rail === "card" ? "CARD" : "MOBILEMONEY",
+      provider,
+      amount,
+      sourceCurrency: currency,
+      targetCurrency: cagnotteCurrency,
+      country: null,
+      requestId: reference,
+    });
+  } catch (err) {
+    const statut = Number(err?.statusCode || err?.status) || 503;
+    logger.warn("[collection] paiement non créditable — refusé avant le débit", {
+      reference,
+      code: err?.code || null,
+      message: err?.message,
+    });
+    throw new CollectionError(
+      statut >= 500 ? 503 : statut,
+      err?.code || "PRICING_UNAVAILABLE",
+      statut >= 500 ? "Paiement momentanément indisponible. Aucun débit n'a été lancé." : err.message
+    );
+  }
+}
+
 async function initiateCollection(conn, entree = {}) {
   assertAucuneDonneeCarte(entree);
 
@@ -355,9 +420,10 @@ async function initiateCollection(conn, entree = {}) {
    * Un invité paie par un VRAI moyen de paiement, sans compte : sur une
    * cagnotte de simulation, son argent réel atterrirait dans un coffre fictif.
    * Les cagnottes de simulation se démontrent dans l'application, entre
-   * comptes sandbox d'un même groupe. Ici on refuse, en fermeture : un code
-   * qui ne désigne aucune cagnotte connue est laissé au contrôle existant.
+   * comptes sandbox d'un même groupe. Ici on refuse, en fermeture. Une
+   * cagnotte introuvable est refusée aussi : personne ne recevrait l'argent.
    */
+  let cagnotteCurrency = null;
   if (purpose === "cagnotte_participation") {
     const { loadCagnotteScope, loadCagnotteScopeByCode } = require("../cagnotte/cagnotteScope");
     const scope = norm(entree.target?.cagnotteId)
@@ -373,14 +439,29 @@ async function initiateCollection(conn, entree = {}) {
         "Paiement invité indisponible pour une cagnotte de simulation."
       );
     }
+    if (!scope?.currency) {
+      throw new CollectionError(404, "CAGNOTTE_NOT_FOUND", "Cagnotte introuvable.");
+    }
+    cagnotteCurrency = scope.currency;
   }
 
   const reference = referenceFromIdempotencyKey(entree.idempotencyKey);
   const Model = getModel(conn);
+  const demande = {
+    rail,
+    provider,
+    purpose,
+    amount,
+    currency,
+    cagnotteId: norm(entree.target?.cagnotteId),
+    cagnotteCode: norm(entree.target?.cagnotteCode),
+    phone: entree.payer?.phone,
+  };
 
   const existant = await Model.findById(objectIdFromReference(reference)).lean();
 
   if (existant) {
+    assertSamePayment(existant, demande);
     /**
      * ⚠️ ON NE RAPPELLE PAS LE PRESTATAIRE. Un rejeu de la page de paiement —
      * double clic, réseau qui bégaie, bouton « réessayer » — ne doit pas
@@ -394,6 +475,10 @@ async function initiateCollection(conn, entree = {}) {
     });
 
     return { intent: existant, replayed: true };
+  }
+
+  if (cagnotteCurrency) {
+    await assertCreditable({ rail, provider, amount, currency, cagnotteCurrency, reference });
   }
 
   // Montant accepté par l'opérateur du payeur (2026-12-25) : refusé avant toute écriture.
@@ -423,6 +508,7 @@ async function initiateCollection(conn, entree = {}) {
       cagnotteCode: norm(entree.target?.cagnotteCode),
     },
     payerPhoneLast4: rail === "mobilemoney" ? last4(entree.payer?.phone) : "",
+    payerPhoneFingerprint: rail === "mobilemoney" ? phoneFingerprint(entree.payer?.phone) : "",
     payerDisplayName: norm(entree.payer?.displayName).slice(0, 120),
     status: "created",
     requestId: norm(entree.requestId),
@@ -440,7 +526,10 @@ async function initiateCollection(conn, entree = {}) {
      */
     if (err?.code === 11000) {
       const gagnant = await Model.findById(doc._id).lean();
-      if (gagnant) return { intent: gagnant, replayed: true };
+      if (gagnant) {
+        assertSamePayment(gagnant, demande);
+        return { intent: gagnant, replayed: true };
+      }
     }
     throw err;
   }
@@ -837,6 +926,7 @@ async function markCollectionSettled(conn, reference, settlementReference) {
 }
 
 module.exports = {
+  assertSamePayment,
   RAILS,
   PURPOSES,
   CHAMPS_CARTE_INTERDITS,

@@ -30,6 +30,7 @@ const { withCronLock } = require("../cronLock");
 const { WORKERS, declareWorker } = require("../workerMetrics");
 const { describeMonerails } = require("../../providers/monerails/monerailsClient");
 const { syncCollectionsOnce } = require("../collections/collectionSync");
+const { syncGuestRefundsOnce } = require("../cagnotte/guestRefundSync");
 const {
   ACTIONS,
   SYNC_FLOWS,
@@ -274,7 +275,8 @@ async function runMonerailsSyncOnce(options = {}) {
       const bilan = await syncMonerailsOnce(options);
       // Paiements d'invités : aucune `Transaction`, donc jamais relus jusqu'ici.
       const collections = await syncCollectionsOnce(options.collections);
-      return { ...bilan, collections };
+      const guestRefunds = await syncGuestRefundsOnce(options.guestRefunds);
+      return { ...bilan, collections, guestRefunds };
     },
     { ttlMs }
   );
