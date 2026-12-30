@@ -85,6 +85,9 @@ function mapPricingError(err) {
     );
   }
 
+  // Code déjà connu de l'app : « Montant trop faible, augmentez-le ».
+  if (err?.code === "AMOUNT_TOO_SMALL") return pricingError(400, "AMOUNT_TOO_LOW_AFTER_FEES", message);
+
   if (status === 400) {
     return pricingError(400, "PRICING_INVALID_REQUEST", message || "Requête de tarification invalide.");
   }

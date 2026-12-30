@@ -191,6 +191,7 @@ function countryTokens(v) {
 const {
   decimalsForCurrency,
   roundMoney,
+  floorMoney,
 } = require("../../utils/money");
 
 const { appliedRateFor } = require("./fxModes");
@@ -638,7 +639,14 @@ async function computeQuote({ req, rules, getMarketRate }) {
   }
 
   const netToRaw = netFrom * appliedRate;
-  const netTo = roundMoney(netToRaw, toCurrency);
+  // Ce que le client reçoit s'arrondit vers le bas : jamais mieux que le taux appliqué.
+  const netTo = fromCurrency === toCurrency ? netFrom : floorMoney(netToRaw, toCurrency);
+  if (netFrom > 0 && netTo <= 0) {
+    const err = new Error(`Montant trop faible : il ne vaut aucune unité en ${toCurrency}.`);
+    err.status = 400;
+    err.code = "AMOUNT_TOO_SMALL";
+    throw err;
+  }
 
   const fxRevenue =
     Number.isFinite(marketRate) && marketRate > 0

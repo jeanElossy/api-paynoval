@@ -39,6 +39,7 @@ const createError = require("http-errors");
 
 const { getTxConn } = require("../config/db");
 const { roundMoney } = require("./pricingSnapshotNormalizer");
+const { fitsCurrency } = require("../utils/money");
 
 let logger = console;
 try {
@@ -126,6 +127,10 @@ function normalizeAmount(value, currency) {
     // Le sens est porté par `direction`, jamais par le signe : un montant
     // négatif inverserait silencieusement l'opération validée.
     throw createError(422, `Montant invalide : ${value}`);
+  }
+  // Le montant approuvé s'exécute tel quel : 100,5 F CFA partait pour 101 F.
+  if (!fitsCurrency(value, currency)) {
+    throw createError(422, `Montant impossible en ${currency} : ${value}`);
   }
 
   return amount;

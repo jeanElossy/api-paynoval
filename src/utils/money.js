@@ -109,6 +109,25 @@ function roundMoney(amount, currency = "CAD") {
 }
 
 /**
+ * Arrondi VERS LE BAS à l'unité de la devise : pour ce qu'un client reçoit après un
+ * change. Au plus proche, 3 F CFA (0,0067 $) devenaient 0,01 $, soit 4,40 F : répété,
+ * le client gagnait 47 % (attaque sur banc jetable, 2026-12-30).
+ * La tolérance absorbe le flottant : 0,29 × 100 = 28,999999999999996 vaut 29 cents.
+ */
+function floorMoney(amount, currency = "CAD") {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return 0;
+  const p = 10 ** decimalsForCurrency(currency);
+  return Math.floor(n * p + 1e-6) / p;
+}
+
+/** Vrai si le montant s'écrit exactement dans la devise (pas de 100,5 F CFA). */
+function fitsCurrency(amount, currency) {
+  const units = Number(amount) * 10 ** decimalsForCurrency(currency);
+  return Number.isFinite(units) && Math.abs(units - Math.round(units)) < 1e-6;
+}
+
+/**
  * ============================================================================
  * LE TAUX RÉELLEMENT APPLIQUÉ — DÉDUIT, JAMAIS INVENTÉ
  * ============================================================================
@@ -206,6 +225,8 @@ module.exports = {
   decimalsForCurrency,
   currencyHasDecimals,
   roundMoney,
+  floorMoney,
+  fitsCurrency,
   tauxEffectif,
   formatRate,
 };

@@ -81,6 +81,7 @@ const {
   positionToJSON,
 } = require("../services/cagnotte/vaultPosition");
 const { roundMoney, decimalsForCurrency } = require("../services/pricing/pricingEngine");
+const { readAmount } = require("../utils/montant");
 const logger = require("../utils/logger");
 
 const CAGNOTTE_FEES = "CAGNOTTE_FEES_TREASURY";
@@ -358,7 +359,7 @@ const quoteCagnotteParticipation = asyncHandler(async (req, res) => {
     const userId = str(req.body?.userId);
     const cagnotteId = str(req.body?.cagnotteId);
     const vaultId = str(req.body?.vaultId);
-    const amount = Number(req.body?.amount);
+    const amount = readAmount(req.body?.amount);
 
     if (!cagnotteId || !vaultId) {
       throw httpError(400, "INVALID_REQUEST", "cagnotteId et vaultId sont requis.");
@@ -378,6 +379,11 @@ const quoteCagnotteParticipation = asyncHandler(async (req, res) => {
       req.cagnotteParticipant && req.cagnotteParticipant.userId === userId
         ? req.cagnotteParticipant
         : await loadParticipant(userId).then(({ user, currency }) => participantOf(user, currency));
+
+    // 0,001 $ ou 0,4 F CFA ne vaut aucune unité : refus clair, pas une erreur interne.
+    if (roundMoney(amount, participant.currency) <= 0) {
+      throw httpError(400, "AMOUNT_TOO_LOW_AFTER_FEES", "Montant trop faible.");
+    }
 
     // Mode de la cagnotte, relu en base ; un participant d'un autre monde (ou
     // d'un autre jeu de démo) la voit introuvable.
