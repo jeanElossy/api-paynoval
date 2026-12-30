@@ -119,7 +119,8 @@ function stripComments(source) {
 const SERVEUR = stripComments(fs.readFileSync(require.resolve("../src/server"), "utf8"));
 
 test("le serveur duplique AVEC l'override, jamais nu", () => {
-  assert.match(SERVEUR, /redisClient\.duplicate\(\{\s*enableOfflineQueue:\s*true\s*\}\)/);
+  // 2026-12-30 : l'abonné n'hérite pas non plus du délai par commande du client partagé.
+  assert.match(SERVEUR, /redisClient\.duplicate\(\{\s*enableOfflineQueue:\s*true,\s*commandTimeout:\s*undefined\s*\}\)/);
   assert.ok(
     !/redisClient\.duplicate\(\)/.test(SERVEUR),
     "un duplicate nu réintroduirait le défaut"
