@@ -31,6 +31,7 @@ const { WORKERS, declareWorker } = require("../workerMetrics");
 const { describeMonerails } = require("../../providers/monerails/monerailsClient");
 const { syncCollectionsOnce } = require("../collections/collectionSync");
 const { syncGuestRefundsOnce } = require("../cagnotte/guestRefundSync");
+const { runProviderCostsOnce } = require("../providerCosts/providerCostCollector");
 const {
   ACTIONS,
   SYNC_FLOWS,
@@ -389,6 +390,7 @@ function startMonerailsSyncWorker({
   runOnce = runMonerailsSyncOnce,
   recentMs = RECENT_EVERY_MS,
   runRecent = refreshRecentOrders,
+  runCosts = runProviderCostsOnce,
 } = {}) {
   const reason = syncDisabledReason(env);
 
@@ -411,6 +413,8 @@ function startMonerailsSyncWorker({
     } catch (err) {
       logger.error?.("[monerails-sync] tour échoué", { message: err?.message || err });
     }
+    // Après l'argent, jamais avant : le relevé des coûts ne retarde aucun règlement.
+    await runCosts();
   };
 
   const timer = setInterval(tick, period);

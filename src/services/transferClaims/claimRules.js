@@ -44,9 +44,12 @@ const MAX_OTP_SENDS = 5;
 const MAX_LINK_RESENDS = 3;
 const LINK_RESEND_COOLDOWN_MS = 60 * 1000;
 
+/** Renvois de l'expéditeur et de l'équipe (2026-12-30) : deux compteurs, la même limite, le même écart d'une minute. */
+const RESEND_COUNTERS = Object.freeze({ sender: "linkResendCount", staff: "staffResendCount" });
+
 /** Un renvoi du lien est-il permis maintenant ? */
-function linkResendBlocker({ claim, now = Date.now() }) {
-  if (Number(claim?.linkResendCount || 0) >= MAX_LINK_RESENDS) return "LINK_RESEND_LIMIT";
+function linkResendBlocker({ claim, now = Date.now(), by = "sender" }) {
+  if (Number(claim?.[RESEND_COUNTERS[by]] || 0) >= MAX_LINK_RESENDS) return "LINK_RESEND_LIMIT";
   const last = claim?.linkLastResentAt ? new Date(claim.linkLastResentAt).getTime() : 0;
   if (last && now - last < LINK_RESEND_COOLDOWN_MS) return "LINK_RESEND_COOLDOWN";
   return null;
@@ -231,6 +234,7 @@ function claimLinkView({ claim, now = Date.now() }) {
 }
 
 module.exports = {
+  RESEND_COUNTERS,
   claimLinkView,
   LINK_SMS_GRACE_MS,
   MAX_LINK_RESENDS,

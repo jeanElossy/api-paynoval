@@ -26,8 +26,8 @@ test("câblage : propriétaire seul, lien utilisable, renvoi réservé AVANT l'e
   const svc = fs.readFileSync(path.join(SRC, "services/transferClaims/claimService.js"), "utf8");
   const fn = svc.slice(svc.indexOf("async function resendClaimLink("), svc.indexOf("/* ── Identité du destinataire"));
   assert.match(fn, /sender: new mongoose\.Types\.ObjectId\(String\(senderId\)\)/, "propriétaire seul");
-  assert.match(fn, /rules\.claimBlocker\(\{ claim: doc, txStatus: tx\?\.status, now \}\) \|\| rules\.linkResendBlocker/);
-  assert.ok(fn.indexOf("$inc: { linkResendCount: 1 }") < fn.indexOf("rotateToken(doc)"), "réservation avant la régénération");
+  assert.match(fn, /rules\.claimBlocker\(\{ claim: doc, txStatus: tx\?\.status, now \}\) \|\| rules\.linkResendBlocker\(\{ claim: doc, now, by \}\)/);
+  assert.ok(fn.indexOf("$inc: { [counter]: 1 }") < fn.indexOf("rotateToken(doc)"), "réservation avant la régénération");
   assert.ok(fn.indexOf("rotateToken(doc)") < fn.indexOf("sendLinkAfterCommit("), "ancien lien désactivé avant l'envoi");
   assert.match(fn, /throw claimError\("LINK_SMS_FAILED"\)/);
   assert.doesNotMatch(fn, /req\.body\.phone|recipientPhoneE164: (?!doc\.)/, "le numéro reste celui de l'initiation");

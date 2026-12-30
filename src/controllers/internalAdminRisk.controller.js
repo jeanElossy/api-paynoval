@@ -244,3 +244,25 @@ exports.deactivateBlacklistEntry = async (req, res) => {
   await refreshScreening();
   res.json({ success: true, data: entry });
 };
+
+/** Signaux du niveau de risque client, par lot. Une base illisible répond une erreur, jamais des zéros. */
+exports.clientRiskSignals = async (req, res, next) => {
+  const { MAX_USERS, readClientRiskSignals } = require("../services/risk/clientRiskSignals");
+  const userIds = Array.isArray(req.body?.userIds) ? [...new Set(req.body.userIds.map(String))] : [];
+  if (!userIds.length || userIds.length > MAX_USERS || !userIds.every((id) => /^[a-f0-9]{24}$/i.test(id))) {
+    return res.status(400).json({ success: false, code: "USER_IDS_INVALID", error: "Liste de clients invalide." });
+  }
+
+  try {
+    const data = await readClientRiskSignals({
+      userIds,
+      AMLLog: require("../models/AMLLog"),
+      ReviewCase: reviewCases(),
+      codeOf: require("./internalAdminCompliance.controller").codeConformite,
+      toObjectId: (id) => new mongoose.Types.ObjectId(id),
+    });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return next(err);
+  }
+};
