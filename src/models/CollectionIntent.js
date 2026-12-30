@@ -135,6 +135,9 @@ module.exports = function buildCollectionIntentModel(conn) {
        */
       payerPhoneLast4: { type: String, default: "", trim: true, maxlength: 4 },
 
+      /** Compare le numéro entier sans l'enregistrer (`services/collections/payerPhone.js`). */
+      payerPhoneFingerprint: { type: String, default: "", trim: true, maxlength: 100 },
+
       /** Nom affiché du contributeur, tel qu'il l'a saisi. */
       payerDisplayName: { type: String, default: "", trim: true, maxlength: 120 },
 

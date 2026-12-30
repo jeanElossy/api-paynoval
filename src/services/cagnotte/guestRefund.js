@@ -36,6 +36,8 @@
 
 const { computeRefundAmounts, buildCagnotteGuestRefundLots } = require("../ledger/cagnotteLegs");
 const { countryFromPhone } = require("../../providers/monerails/monerailsRules");
+const { phoneFingerprint, matchesPhone } = require("../collections/payerPhone");
+const { ACCOUNT_MODES } = require("../../utils/accountMode");
 
 const STATUS = Object.freeze({
   PENDING: "payout_pending",
@@ -283,7 +285,7 @@ async function initiateGuestRefund(input, deps) {
     }
 
     if (RESUBMITTABLE.includes(existing.status)) {
-      if (phoneLast4(phone) !== existing.payout?.phoneLast4) {
+      if (phoneLast4(phone) !== existing.payout?.phoneLast4 || matchesPhone(existing.payout?.phoneFingerprint, phone) === false) {
         throw guestRefundError(422, "PAYOUT_PHONE_MISMATCH", "Le numéro ne correspond pas au remboursement en cours.");
       }
       const out = await submitPayout(existing, phone, deps);
@@ -333,6 +335,18 @@ async function initiateGuestRefund(input, deps) {
     );
   }
 
+  // Quatre chiffres se retrouvent sur des milliers de numéros : le numéro entier compte.
+  if (matchesPhone(intent.payerPhoneFingerprint, phone) === false) {
+    throw guestRefundError(422, "PAYOUT_PHONE_MISMATCH", "Ce numéro n'est pas celui du payeur d'origine.");
+  }
+
+  // Le versement est RÉEL : jamais depuis un coffre de simulation. Un règlement
+  // antérieur au mode n'en porte pas, il est réel par définition.
+  const mode = original.mode || ACCOUNT_MODES.LIVE;
+  if (mode !== ACCOUNT_MODES.LIVE) {
+    throw guestRefundError(403, "SANDBOX_GUEST_PAYMENT_DISABLED", "Aucun versement réel depuis une cagnotte de simulation.");
+  }
+
   const S = upper(original.collected?.currency);
   const T = upper(original.netToVault?.currency);
   const refundedSource = Number(original.refunded?.source || 0);
@@ -357,6 +371,7 @@ async function initiateGuestRefund(input, deps) {
   });
 
   const doc = {
+    mode,
     reference,
     idempotencyKey,
     kind: "PAYOUT",
@@ -375,6 +390,7 @@ async function initiateGuestRefund(input, deps) {
       rail: original.rail,
       provider: original.provider,
       phoneLast4: phoneLast4(phone),
+      phoneFingerprint: phoneFingerprint(phone),
       recipientName: str(intent.payerDisplayName).slice(0, 80) || null,
       country: countryFromPhone(phone),
       attempts: 0,
@@ -393,6 +409,30 @@ async function initiateGuestRefund(input, deps) {
  * Rappel d'un opérateur. Rend `null` s'il ne concerne pas un remboursement
  * invité — l'appelant continue alors vers ses autres traitements.
  */
+/**
+ * Verdict contraire à un remboursement déjà terminé. Rien n'est défait tout
+ * seul : l'équipe est prévenue, comme pour un encaissement.
+ */
+async function reportContradiction(refund, outcome, deps) {
+  const current = (await deps.repo.findRefundByReference(refund.reference)) || refund;
+  const paidAfterReversal = outcome === "SUCCESS" && current.status === STATUS.REVERSED;
+  const failedAfterSuccess = outcome === "FAILED" && current.status === STATUS.SUCCEEDED;
+
+  if (paidAfterReversal || failedAfterSuccess) {
+    void deps.alert?.({
+      type: paidAfterReversal ? "GUEST_REFUND_PAID_AFTER_REVERSAL" : "GUEST_REFUND_FAILED_AFTER_SUCCESS",
+      reference: current.reference,
+      provider: current.payout?.provider,
+      amount: current.refundSource?.amount,
+      currency: current.refundSource?.currency,
+      consequence: paidAfterReversal
+        ? "l'invité a reçu son argent et le coffre a été recrédité : la somme est comptée deux fois"
+        : "un remboursement dit réussi a échoué chez l'opérateur : l'invité n'a pas son argent",
+    });
+  }
+  return current;
+}
+
 async function handleGuestRefundWebhook(payload, deps) {
   const reference = str(payload?.reference);
   const providerReference = str(payload?.providerReference);
@@ -417,9 +457,10 @@ async function handleGuestRefundWebhook(payload, deps) {
 
   if (outcome === "SUCCESS") {
     const updated = await deps.repo.setStatus(refund._id, OPEN_STATUSES, STATUS.SUCCEEDED, { "payout.settledAt": deps.now() });
+    const current = updated || (await reportContradiction(refund, outcome, deps));
     return {
       statusCode: 200,
-      body: { success: true, refund: refund.reference, status: updated ? STATUS.SUCCEEDED : refund.status },
+      body: { success: true, refund: refund.reference, status: current.status },
     };
   }
 
@@ -429,9 +470,10 @@ async function handleGuestRefundWebhook(payload, deps) {
       { code: "PAYOUT_FAILED_AT_PROVIDER", message: str(payload?.providerStatus || payload?.status) },
       deps
     );
+    const current = applied ? { status: STATUS.REVERSED } : await reportContradiction(refund, outcome, deps);
     return {
       statusCode: 200,
-      body: { success: true, refund: refund.reference, status: applied ? STATUS.REVERSED : refund.status },
+      body: { success: true, refund: refund.reference, status: current.status },
     };
   }
 
@@ -446,6 +488,7 @@ module.exports = {
   payoutOutcome,
   refundToJSON,
   initiateGuestRefund,
+  compensate,
   handleGuestRefundWebhook,
   guestRefundError,
 };

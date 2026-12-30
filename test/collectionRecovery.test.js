@@ -28,7 +28,7 @@ const INTENT = {
   _id: "abc",
   reference: "COL-1",
   status: "pending",
-  provider: "monerails",
+  provider: "wave",
   rail: "mobilemoney",
   amount: 5000,
   currency: "XOF",

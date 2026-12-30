@@ -19,7 +19,7 @@
 const logger = require("../../logger");
 const { sendMoneyAlert } = require("../../utils/alert");
 const { ACTIONS, decideSyncAction } = require("../monerails/monerailsSyncRules");
-const { confirmCollection } = require("./collectionService");
+const { RAILS, confirmCollection } = require("./collectionService");
 const { announceCollection } = require("./collectionAnnouncement");
 
 const MINUTE = 60 * 1000;
@@ -27,6 +27,18 @@ const MINUTE = 60 * 1000;
 const OPEN_AFTER_MS = 10 * MINUTE;
 const ANNOUNCE_AFTER_MS = 2 * MINUTE;
 const PAGE = 100;
+
+/**
+ * Un paiement d'invité est enregistré sous son OPÉRATEUR (wave, orange…), jamais
+ * sous « monerails ». Le filtre cherchait « monerails » : il ne trouvait rien, et
+ * un rappel perdu laissait l'invité débité sans créditer la cagnotte.
+ */
+const openFilter = (before) => ({
+  rail: "mobilemoney",
+  provider: { $in: [...RAILS.mobilemoney] },
+  status: { $in: ["created", "pending"] },
+  createdAt: { $lte: before },
+});
 
 function defaultDeps() {
   const { getTxConn } = require("../../config/db");
@@ -37,7 +49,7 @@ function defaultDeps() {
     now: () => Date.now(),
     findOpen: (before) =>
       // La moins récemment relue d'abord : une attente longue ne bloque pas la file.
-      Model.find({ provider: "monerails", status: { $in: ["created", "pending"] }, createdAt: { $lte: before } })
+      Model.find(openFilter(before))
         .sort({ updatedAt: 1 })
         .limit(PAGE)
         .lean(),
@@ -164,4 +176,4 @@ async function syncCollectionsOnce({ deps = defaultDeps() } = {}) {
   return bilan;
 }
 
-module.exports = { syncCollectionsOnce };
+module.exports = { syncCollectionsOnce, openFilter };

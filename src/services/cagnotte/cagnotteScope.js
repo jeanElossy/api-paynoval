@@ -74,7 +74,7 @@ async function loadCagnotteScope(cagnotteId) {
     .collection("cagnottes")
     .findOne(
       { _id: new mongoose.Types.ObjectId(id) },
-      { projection: { mode: 1, sandboxGroupId: 1, userId: 1 } }
+      { projection: { mode: 1, sandboxGroupId: 1, userId: 1, currency: 1 } }
     );
 
   if (!cagnotte) {
@@ -91,7 +91,7 @@ async function loadCagnotteScope(cagnotteId) {
       );
   }
 
-  return scopeOfCagnotte(cagnotte, owner);
+  return { ...scopeOfCagnotte(cagnotte, owner), currency: String(cagnotte.currency || "").toUpperCase() || null };
 }
 
 /**
@@ -105,7 +105,7 @@ async function loadCagnotteScopeByCode(code) {
   const db = runtime.usersConn.db;
   const cagnotte = await db
     .collection("cagnottes")
-    .findOne({ codeParticipation: c }, { projection: { mode: 1, sandboxGroupId: 1, userId: 1 } });
+    .findOne({ codeParticipation: c }, { projection: { mode: 1, sandboxGroupId: 1, userId: 1, currency: 1 } });
 
   if (!cagnotte) return null;
 
@@ -119,7 +119,7 @@ async function loadCagnotteScopeByCode(code) {
       );
   }
 
-  return scopeOfCagnotte(cagnotte, owner);
+  return { ...scopeOfCagnotte(cagnotte, owner), currency: String(cagnotte.currency || "").toUpperCase() || null };
 }
 
 /**

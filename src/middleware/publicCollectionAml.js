@@ -115,7 +115,23 @@ async function publicCollectionAml(req, res, next) {
     });
   }
 
-  const nom = String(corps.donorName || corps.recipientName || "").trim();
+  /**
+   * La passerelle envoie le payeur dans `payer`. Lu à la racine, le nom était
+   * toujours vide : personne n'était criblé, ou tout le monde était refusé.
+   */
+  const payeur = corps.payer && typeof corps.payer === "object" ? corps.payer : {};
+  const nom = String(payeur.displayName || corps.donorName || corps.recipientName || "").trim();
+  const telephone = String(payeur.phone || corps.phoneNumber || "");
+  const pays = String(payeur.country || corps.country || "");
+
+  if (!nom) {
+    return res.status(400).json({
+      success: false,
+      code: "PAYER_NAME_REQUIRED",
+      error: "Indiquez votre nom complet pour contribuer.",
+    });
+  }
+
 
   /**
    * ⚠️ ÉCHEC EN FERMETURE. Si le criblage est configuré mais tombe en panne, on
@@ -132,15 +148,15 @@ async function publicCollectionAml(req, res, next) {
     criblage = await screenTransactionCounterparties({
       user: {
         fullName: nom,
-        phone: String(corps.phoneNumber || ""),
-        country: String(corps.country || ""),
+        phone: telephone,
+        country: pays,
       },
       guest: true,
       amount: montant,
       currencyCode: devise,
       body: corps,
-      phoneNumber: String(corps.phoneNumber || ""),
-      destinationCountryISO: String(corps.country || ""),
+      phoneNumber: telephone,
+      destinationCountryISO: pays,
     });
   } catch (err) {
     logger.error("[collections][aml] criblage indisponible — refusé", {

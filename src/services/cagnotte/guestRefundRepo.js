@@ -22,6 +22,8 @@ const { postCagnotteLotEntries, settlementObjectIdFromReference } = require("../
 const { debitPosition, reverseRefundDebit } = require("./vaultPosition");
 const { roundMoney } = require("../pricing/pricingEngine");
 const { getProviderAdapter } = require("../../providers/providerSelector");
+const { ACCOUNT_MODES } = require("../../utils/accountMode");
+const { sendMoneyAlert } = require("../../utils/alert");
 const { STATUS, OPEN_STATUSES, guestRefundError } = require("./guestRefund");
 
 /** `field` vaut `value` — ou est absent quand `value` vaut 0 (documents antérieurs au cumul). */
@@ -110,6 +112,7 @@ function makeGuestRefundRepo() {
         const [refund] = await Refund.create([{ _id: settlementId, ...doc }], { session });
 
         await postCagnotteLotEntries({
+          mode: doc.mode,
           settlementId,
           reference: doc.reference,
           lots,
@@ -134,6 +137,16 @@ function makeGuestRefundRepo() {
         { returnDocument: "after" }
       ).lean();
     },
+
+    /** Versements sans issue, le moins récemment relu d'abord. */
+    findOpenPayouts: (before, limit) =>
+      Refund.find({ kind: "PAYOUT", status: { $in: OPEN_STATUSES }, updatedAt: { $lte: before } })
+        .sort({ updatedAt: 1 })
+        .limit(limit)
+        .lean(),
+
+    touch: (id, set = {}) =>
+      Refund.updateOne({ _id: id, status: { $in: OPEN_STATUSES } }, { $set: { ...set, updatedAt: new Date() } }),
 
     incrementAttempts: (id) => Refund.updateOne({ _id: id }, { $inc: { "payout.attempts": 1 } }),
 
@@ -176,6 +189,7 @@ function makeGuestRefundRepo() {
 
         const reversalReference = `${refund.reference}:reversal`;
         await postCagnotteLotEntries({
+          mode: refund.mode || ACCOUNT_MODES.LIVE,
           settlementId: settlementObjectIdFromReference(reversalReference, "cagnotte.guest-refund.reversal"),
           reference: reversalReference,
           lots: reversalLots,
@@ -202,6 +216,7 @@ function guestRefundDeps() {
     // Remboursement d'un invité de cagnotte : production seulement.
     getAdapter: (args) => getProviderAdapter({ ...args, mode: "live" }),
     now: () => new Date(),
+    alert: sendMoneyAlert,
   };
 }
 
