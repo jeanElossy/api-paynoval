@@ -376,7 +376,8 @@ Architecture complète : [`../.claude/context/redis.md`](../.claude/context/redi
 
 - **Ce service est en `express-rate-limit@6`**, où `passOnStoreError` n'existe pas : une erreur du magasin remonte en **500**. Brancher Redis tel quel aurait fait échouer toutes les requêtes de transaction pendant une coupure du cache. `src/services/resilientStore.js` fournit le repli explicitement (bascule mémoire, période de repos, journalisation étranglée) et ne lève jamais.
 - **TLS uniquement sur `rediss://`.** Le `{ tls: {} }` inconditionnel d'avant forçait la poignée de main même sur `redis://` : elle échouait, le client ne se connectait jamais, et le service tournait avec un magasin inutilisable — sans repli, puisque `RedisStore` était bel et bien construit. La limitation ne comptait donc plus rien.
-- Monter en `express-rate-limit@7` rendrait `resilientStore` inutile. C'est une décision à prendre séparément : c'est le service qui bouge l'argent.
+- **Un Redis injoignable ou figé ne retient plus une requête (2026-12-30).** Mesuré sur banc : adresse muette au démarrage ⇒ 9,5 s d'attente, Redis figé après connexion ⇒ aucune réponse en 10 s. Trois gardes, dans les trois services : `failFast` ferme la file d'ioredis au premier échec de connexion (`redisStoreSafety.js`), `commandTimeout` de 1 s par commande sur le client partagé, repli en mémoire après 500 ms (`resilientStore.js`). Les clients ABONNÉS gardent leur file ouverte et n'ont pas de délai (`duplicate({ enableOfflineQueue: true, commandTimeout: undefined })`).
+- `express-rate-limit@7` apporterait `passOnStoreError`, mais pas la borne de temps : `resilientStore` resterait nécessaire contre un Redis figé.
 
 ## Module Cagnotte (refonte du 2026-09-10)
 
