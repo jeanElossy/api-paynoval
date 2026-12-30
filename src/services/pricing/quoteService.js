@@ -49,6 +49,7 @@
  * surface d'approvisionnement supplémentaire pour rien.
  */
 
+const { readAmount } = require("../../utils/montant");
 const crypto = require("crypto");
 
 const { getActiveRules } = require("./ruleCache");
@@ -336,7 +337,8 @@ function buildRequest(body = {}) {
     body.method || body.methodType || body.rail || body.paymentMethod
   );
 
-  const amount = Number(
+  // Lecture stricte : `[5]` ou `true` passaient `Number()` pour 5 et 1.
+  const amount = readAmount(
     body.amount ??
       body.amountSource ??
       body.grossFrom ??

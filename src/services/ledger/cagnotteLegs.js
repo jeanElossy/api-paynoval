@@ -40,6 +40,7 @@ const {
 } = require("./doubleEntry");
 
 const { roundMoney, decimalsForCurrency } = require("../pricing/pricingEngine");
+const { floorMoney } = require("../../utils/money");
 
 function upper(v) {
   return String(v ?? "").trim().toUpperCase();
@@ -323,11 +324,14 @@ function computeRefundAmounts({
 
   const isFinal = Math.abs(target - remainingTarget) <= epsilon(T);
 
+  // Change : on calcule le CUMUL rendu, arrondi vers le bas, moins ce qui l'a déjà été.
+  // Arrondir chaque fragment créait de l'argent : 1 $ remboursé 3 F par 3 F rendait 1 $
+  // en laissant 140 F dans la cagnotte (attaque sur banc jetable, 2026-12-30).
   const source = isFinal
     ? remainingSource
     : S === T
     ? target
-    : roundMoney((nS * target) / nT, S);
+    : roundMoney(floorMoney((nS * (Number(refundedTarget || 0) + target)) / nT, S) - Number(refundedSource || 0), S);
 
   if (!(source > 0)) {
     throw legsError(

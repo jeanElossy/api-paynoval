@@ -26,6 +26,36 @@ function round2(n) {
   return Math.round(Number(n || 0) * 100) / 100;
 }
 
+/**
+ * Un rejeu rend SON résultat, jamais celui d'une autre opération (pratique de Stripe :
+ * même clé, autres paramètres ⇒ erreur). Les frais de clôture vivent dans la même
+ * collection : leur clé rejouée au retrait répondait « déjà traité », et le coffre
+ * s'affichait vide sans que le client reçoive un franc (attaque du 2026-12-30).
+ */
+function isSameWithdrawal(existing, { userId, vaultId, amount, currency }) {
+  return (
+    existing.meta?.settlementKind === "cagnotte_vault_withdrawal" &&
+    String(existing.userId) === userId &&
+    String(existing.vaultId) === vaultId &&
+    String(existing.credit?.currency || "").toUpperCase() === currency &&
+    Number(existing.credit?.amount?.toString?.() ?? existing.credit?.amount) === amount
+  );
+}
+
+function refuseReusedKey(res, reference) {
+  logger.warn("[cagnotte][vault-withdrawal] clé déjà utilisée pour une autre opération", {
+    reference,
+    consequence: "aucun mouvement n'a eu lieu",
+  });
+  return res.status(422).json({
+    success: false,
+    code: "IDEMPOTENCY_KEY_REUSED",
+    error: "Cette clé d'idempotence appartient à une autre opération : rien n'a été retiré.",
+  });
+}
+
+exports.isSameWithdrawal = isSameWithdrawal;
+
 exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
   const txConn = getTxConn();
   const TxWalletBalance = buildTxWalletBalanceModel(txConn);
@@ -142,6 +172,8 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
       .json({ success: false, code: err.code || "SCOPE_UNAVAILABLE", error: err.message });
   }
 
+  const intent = { userId: beneficiaryUserId, vaultId: vId, amount: creditAmount, currency: creditCurrency };
+
   const settlementId = settlementObjectIdFromReference(
     ref,
     "cagnotte.vaultWithdrawal"
@@ -151,6 +183,7 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
     await CagnotteVaultWithdrawalSettlement.findOne({ reference: ref }).lean();
 
   if (existingByReference) {
+    if (!isSameWithdrawal(existingByReference, intent)) return refuseReusedKey(res, ref);
     return res.status(200).json({
       success: true,
       alreadyProcessed: true,
@@ -171,6 +204,7 @@ exports.settleCagnotteVaultWithdrawal = asyncHandler(async (req, res) => {
     }).lean();
 
   if (existingByIdem) {
+    if (!isSameWithdrawal(existingByIdem, intent)) return refuseReusedKey(res, ref);
     return res.status(200).json({
       success: true,
       alreadyProcessed: true,

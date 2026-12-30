@@ -79,6 +79,19 @@ const BORNES = Object.freeze({
   FX_DELTA_PERCENT_ABS_MAX: borne("PRICING_FX_DELTA_PERCENT_MAX", 10),
 });
 
+/**
+ * Plafond d'un montant FIXE de frais (part fixe et minimum), dans la devise de la règle.
+ * Sans lui, une faute de frappe validée par deux personnes bloquait tout un corridor.
+ * Une règle « toutes devises » prend le plafond le plus bas.
+ */
+const FIXED_FEE_MAX = Object.freeze({ XOF: 50000, XAF: 50000, CAD: 100, USD: 100, EUR: 75, GBP: 75 });
+const FIXED_FEE_MAX_DEFAULT = 75;
+
+function fixedFeeMax(currency) {
+  const code = String(currency ?? "").trim().toUpperCase();
+  return borne(`PRICING_FEE_FIXED_MAX_${code}`, FIXED_FEE_MAX[code] ?? FIXED_FEE_MAX_DEFAULT);
+}
+
 const upper = (v) => String(v ?? "").trim().toUpperCase();
 const lower = (v) => String(v ?? "").trim().toLowerCase();
 
@@ -174,6 +187,14 @@ function validateProposedRule(proposed) {
     return fail("Les frais minimum ne peuvent pas être négatifs.");
   }
 
+  const fixedMax = fixedFeeMax(scope.fromCurrency);
+  if (feeFixed > fixedMax || minFee > fixedMax) {
+    return fail(
+      `Des frais fixes ou minimum au-dessus de ${fixedMax} ${upper(scope.fromCurrency)} sont refusés. ` +
+        "Si le tarif est voulu, relevez la borne explicitement."
+    );
+  }
+
   if (maxFee !== null && maxFee < 0) {
     return fail("Les frais maximum ne peuvent pas être négatifs.");
   }
@@ -184,6 +205,9 @@ function validateProposedRule(proposed) {
 
   const min = num(amountRange.min);
   const max = num(amountRange.max);
+  if ((min !== null && min < 0) || (max !== null && max < 0)) {
+    return fail("Une tranche de montant ne peut pas être négative : la règle ne s'appliquerait jamais.");
+  }
   if (min !== null && max !== null && min > max) {
     return fail("La tranche de montant est inversée : le minimum dépasse le maximum.");
   }

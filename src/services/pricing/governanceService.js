@@ -134,12 +134,36 @@ function buildSnapshot(rule) {
  * Étapes 3 à 5, isolées pour être rejouables telles quelles.
  * @returns {Promise<{rule: object, version: object}>}
  */
+/** Règle déjà publiée par cette demande de création (avant le 2026-12-30, sous un autre `_id`). */
+async function findPublishedRule(requestId) {
+  return modelePricingRule().findOne({ $or: [{ _id: requestId }, { lastChangeRequestId: requestId }] });
+}
+
+/**
+ * Une demande de création publie UNE règle, même rejouée ou rejouée à plusieurs :
+ * la règle prend l'identifiant de sa demande, et l'unicité de `_id` tranche. Trois
+ * rejeux donnaient quatre règles identiques (attaque sur banc jetable, 2026-12-30).
+ */
+async function createRuleOnce(fields) {
+  const Rule = modelePricingRule();
+  const published = await findPublishedRule(fields._id);
+  if (published) return published;
+  try {
+    return await Rule.create(fields);
+  } catch (err) {
+    const twin = err?.code === 11000 ? await Rule.findById(fields._id) : null;
+    if (!twin) throw err;
+    return twin;
+  }
+}
+
 async function publish({ request, actor }) {
   let rule;
 
   if (request.action === "create") {
-    rule = await modelePricingRule().create({
+    rule = await createRuleOnce({
       ...request.proposed,
+      _id: request._id,
       currentVersion: 1,
       lastChangeRequestId: request._id,
       createdBy: actor.staffId,
@@ -287,7 +311,7 @@ async function applyChangeRequest({ requestId, actor, breakGlass, getMarketRate 
  * Rejeu d'une application interrompue. Idempotent : si le snapshot existe déjà,
  * la demande est simplement clôturée.
  */
-async function retryApply({ requestId, actor }) {
+async function retryApply({ requestId, actor, getMarketRate }) {
   const staffActor = toActor(actor);
   const request = await modelePricingChangeRequest().findById(requestId);
 
@@ -342,6 +366,11 @@ async function retryApply({ requestId, actor }) {
 
   // La publication n'a pas eu lieu : on rejoue les étapes 3 à 5.
   assertVersionMatches({ request, rule });
+
+  // Le marché ou les bornes ont pu bouger depuis l'approbation : même contrôle qu'au
+  // premier essai, sauf si la règle est déjà publiée et qu'il ne reste qu'à le noter.
+  const alreadyPublished = request.action === "create" && (await findPublishedRule(request._id));
+  if (!alreadyPublished) await assertPublishable({ request, getMarketRate });
 
   const { rule: published, version } = await publish({
     request,
