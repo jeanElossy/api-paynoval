@@ -141,6 +141,12 @@ function setPhone(body, value) {
   body.phoneNumber = value;
 }
 
+/** Réécrit l'e-mail du destinataire sous TOUS ses noms : l'adresse masquée reçue ne doit plus rester nulle part. */
+function setRecipientEmail(body, value) {
+  for (const path of EMAIL) if (text(read(body, path)) !== "") write(body, path, value);
+  body.toEmail = value;
+}
+
 /**
  * Ramène le corps de `/initiate` à une seule lecture. Modifie `body`.
  * @throws 400 `CONTRADICTORY_FIELDS`
@@ -215,4 +221,4 @@ function settleInitiation(req, _res, next) {
   }
 }
 
-module.exports = { settleInitiationFacts, settleInitiation, setPhone };
+module.exports = { settleInitiationFacts, settleInitiation, setPhone, setRecipientEmail };

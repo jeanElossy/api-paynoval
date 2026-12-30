@@ -189,7 +189,8 @@ function createListInternal({
         count: page.length,
         total,
         hasMore,
-        data: page.map(toPublic),
+        // Le lecteur compte : l'e-mail de l'autre client ne sort que masqué.
+        data: page.map((tx) => toPublic(tx, userId)),
         skip,
         limit,
       });

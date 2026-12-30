@@ -31,6 +31,8 @@
  * On ne refait pas cette erreur sur les secrets d'une transaction.
  */
 
+const { maskEmail } = require("../utils/maskEmail");
+
 /**
  * Champs jamais transmis au client.
  *
@@ -225,6 +227,34 @@ const cleanMeta = (value) =>
     ? Object.fromEntries(Object.entries(value).filter(([key]) => !INTERNAL_META.test(key)))
     : value;
 
+const sameId = (a, b) => Boolean(a) && Boolean(b) && String(a) === String(b);
+const isPlain = (v) => Boolean(v) && typeof v === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+
+/** Copie de `value` où tout e-mail autre que `own` est masqué, à toute profondeur. */
+function maskEmails(value, own) {
+  if (Array.isArray(value)) return value.map((v) => maskEmails(v, own));
+  if (isPlain(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, maskEmails(v, own)]));
+  if (typeof value !== "string" || !/^[^\s@]+@[^\s@]+$/.test(value.trim())) return value;
+  return value.trim().toLowerCase() === own ? value : maskEmail(value);
+}
+
+/**
+ * L'e-mail de L'AUTRE client ne sort que masqué (2026-12-30). La recherche par
+ * numéro ne le donne plus ; un transfert d'un dollar le rendait encore en entier
+ * dans l'historique. Revolut et Wise montrent un nom, pas une adresse.
+ *
+ * Sans compte PayNoval en face (mobile money, carte), l'adresse a été saisie par
+ * l'expéditeur : elle reste. Lecteur inconnu ⇒ tout est masqué.
+ */
+function hideCounterpartyEmail(tx, viewerId) {
+  const isSender = sameId(tx.sender, viewerId);
+  if (isSender && !tx.receiver) return;
+  const own = String((isSender ? tx.senderEmail : sameId(tx.receiver, viewerId) ? tx.recipientEmail : "") || "").trim().toLowerCase();
+  for (const field of ["senderEmail", "recipientEmail", "senderName", "nameDestinataire", "meta", "metadata"]) {
+    if (tx[field]) tx[field] = maskEmails(tx[field], own);
+  }
+}
+
 /**
  * Transaction telle que SON PROPRIÉTAIRE la reçoit (2026-12-24).
  *
@@ -233,12 +263,13 @@ const cleanMeta = (value) =>
  * un fraudeur où passe la limite. Revolut et Wise ne rendent que le prix payé,
  * le montant reçu et l'état.
  */
-function toClientTransaction(doc) {
+function toClientTransaction(doc, viewerId) {
   if (!doc || typeof doc !== "object") return doc;
   const tx = serializeTransaction({ ...doc });
   for (const field of INTERNAL_FIELDS) delete tx[field];
   if (tx.meta) tx.meta = cleanMeta(tx.meta);
   if (tx.metadata) tx.metadata = cleanMeta(tx.metadata);
+  hideCounterpartyEmail(tx, viewerId);
   return tx;
 }
 

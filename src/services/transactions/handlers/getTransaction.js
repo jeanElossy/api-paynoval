@@ -55,7 +55,7 @@ async function getTransactionController(req, res, next) {
 
     return res.status(200).json({
       success: true,
-      data: { ...toClientTransaction(tx), ...(claimLink ? { claimLink } : {}) },
+      data: { ...toClientTransaction(tx, userId), ...(claimLink ? { claimLink } : {}) },
     });
   } catch (err) {
     next(err);

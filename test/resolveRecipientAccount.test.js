@@ -41,6 +41,42 @@ test("app plus ancienne : l'e-mail envoyé est gardé, aucune lecture", async ()
   assert.deepEqual(asked, []);
 });
 
+/* App déjà installée, destinataire trouvé par son numéro : elle renvoie l'adresse MASQUÉE (2026-12-30). */
+
+const MASKED = "aw**@example.com";
+
+test("adresse masquée de CE compte : la vraie la remplace sous tous ses noms", async () => {
+  const { body, error, asked } = await run(
+    internal({
+      toEmail: MASKED, recipientEmail: MASKED, email: MASKED,
+      recipientInfo: { receiverId: ID, email: MASKED, mail: MASKED, name: "Awa" },
+      beneficiary: { email: MASKED },
+    })
+  );
+  assert.equal(error, undefined);
+  assert.deepEqual(asked, [ID]);
+  assert.doesNotMatch(JSON.stringify(body), /\*/);
+  for (const v of [body.toEmail, body.recipientEmail, body.email, body.recipientInfo.email, body.recipientInfo.mail, body.beneficiary.email]) {
+    assert.equal(v, "awa@example.com");
+  }
+  assert.equal(body.recipientInfo.name, "Awa");
+});
+
+test("adresse masquée d'un AUTRE compte : refusée, on ne choisit pas à la place du client", async () => {
+  for (const toEmail of ["zz**@example.com", "aw**@example.org", "aw****@example.com", "*@*"]) {
+    const { body, error } = await run(internal({ toEmail }));
+    assert.equal(error?.status, 400, toEmail);
+    assert.equal(error.code, "CONTRADICTORY_FIELDS");
+    assert.equal(body.toEmail, toEmail);
+  }
+});
+
+test("adresse masquée SANS identifiant : aucune lecture, elle ne désigne personne", async () => {
+  const { body, asked } = await run(internal({ toEmail: MASKED, recipientInfo: { email: MASKED } }));
+  assert.deepEqual(asked, []);
+  assert.equal(body.toEmail, MASKED);
+});
+
 test("compte introuvable ou sans e-mail : 404, comme un compte d'un autre mode", async () => {
   const { body, error } = await run(internal(), async () => null);
   assert.equal(error.status, 404);
