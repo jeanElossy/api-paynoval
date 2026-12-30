@@ -15,22 +15,40 @@
  * journal d'audit continuent de recevoir la même valeur qu'avant, et elle ne
  * repart jamais vers le téléphone.
  *
- * Une app plus ancienne envoie encore l'e-mail : rien ne change pour elle. Si les
- * deux sont là et se contredisent, `initiateInternal.js` refuse.
+ * Une app plus ancienne exige un e-mail pour avancer. Trouvé par son numéro, le
+ * destinataire lui est rendu avec son adresse MASQUÉE (`aw*******@example.com`,
+ * 2026-12-30) : elle la renvoie ici avec `receiverId`, on vérifie qu'elle est bien
+ * celle de ce compte, puis la vraie la remplace partout. Une adresse masquée sans
+ * identifiant ne désigne personne : le moteur répond « introuvable ».
+ *
+ * Un e-mail complet (saisi par le client) reste lu tel quel. S'il contredit
+ * l'identifiant, `initiateInternal.js` refuse.
  *
  * APRÈS `requireTransactionSignature` : la signature porte sur le corps REÇU.
  */
 
 const createError = require("http-errors");
+const { maskEmail } = require("../utils/maskEmail");
+const { setRecipientEmail } = require("../services/transactions/shared/initiationFacts");
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 const text = (v) => (typeof v === "string" ? v.trim() : "");
 const low = (v) => text(v).toLowerCase();
 
-/** Identifiant du compte à qui l'argent va, quand la demande ne donne que lui. Sinon `null`. */
+const isMasked = (email) => email.includes("*");
+
+function contradiction() {
+  return createError(400, "La demande contient deux valeurs différentes pour la même information.", {
+    code: "CONTRADICTORY_FIELDS",
+    details: { fact: "recipient" },
+  });
+}
+
+/** Identifiant du compte à qui l'argent va, quand aucun e-mail complet ne le dit. Sinon `null`. */
 function recipientAccountId(body) {
   if (low(body?.funds) !== "paynoval" || low(body?.destination) !== "paynoval") return null;
-  if (text(body.toEmail)) return null;
+  const given = low(body.toEmail);
+  if (given && !isMasked(given)) return null;
   const id = text(body.recipientInfo?.receiverId);
   return OBJECT_ID.test(id) ? id : null;
 }
@@ -52,7 +70,9 @@ const resolveRecipientAccount =
       const email = low(await findEmail(id));
       // Même réponse que pour un compte d'un autre mode : ne pas révéler qu'il existe.
       if (!email) throw createError(404, "Destinataire introuvable");
-      req.body.toEmail = email;
+      const given = low(req.body.toEmail);
+      if (given && given !== email && given !== maskEmail(email)) throw contradiction();
+      setRecipientEmail(req.body, email);
       return next();
     } catch (err) {
       return next(err);
@@ -63,10 +83,7 @@ const resolveRecipientAccount =
 function assertSameRecipient(recipientInfo, receiver) {
   const id = text(recipientInfo?.receiverId);
   if (id && id.toLowerCase() !== String(receiver?._id || "").toLowerCase()) {
-    throw createError(400, "La demande contient deux valeurs différentes pour la même information.", {
-      code: "CONTRADICTORY_FIELDS",
-      details: { fact: "recipient" },
-    });
+    throw contradiction();
   }
 }
 

@@ -33,6 +33,8 @@ const { TYPES, normalizeFor } = require("./normalizeIdentifiers");
  */
 
 const DEFAULT_TTL_MS = 60 * 1000;
+const { keepSubscribed } = require("../redisSubscription");
+
 const INVALIDATION_CHANNEL = "aml:blacklist:invalidate";
 
 function emptySets() {
@@ -203,21 +205,19 @@ function createBlacklistStore({
       return false;
     }
 
-    try {
-      // ioredis rend le nombre de canaux souscrits ; node-redis rend undefined.
-      // Dans les deux cas, l'absence d'exception vaut confirmation du serveur.
-      await subscriber.subscribe(INVALIDATION_CHANNEL);
-      return true;
-    } catch (err) {
+    // ioredis rend le nombre de canaux souscrits ; node-redis rend undefined.
+    // Dans les deux cas, l'absence d'exception vaut confirmation du serveur.
+    return keepSubscribed(subscriber, INVALIDATION_CHANNEL, {
       // Sans pub/sub, le TTL reste : la liste se rafraîchit, plus lentement.
-      try {
+      onFailure: (err) => {
         logger?.warn?.(
           `[AML] abonnement à l'invalidation impossible (${err?.message || err}) — ` +
-            "la liste noire se rafraîchira par TTL seul."
+            "la liste noire se rafraîchira par TTL seul, jusqu'au retour de Redis."
         );
-      } catch {}
-      return false;
-    }
+      },
+      // Des changements ont pu être manqués pendant la coupure.
+      onLate: () => refresh({ force: true }),
+    });
   }
 
   return { refresh, has, snapshot, subscribe, size };

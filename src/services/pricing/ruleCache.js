@@ -81,6 +81,8 @@ const DEFAULT_TTL_MS = Number(process.env.PRICING_RULES_CACHE_TTL_MS || 120000);
  * « relis la base ». Un prix qui voyagerait par Redis ferait de Redis une
  * source de vérité financière (invariant A1).
  */
+
+const { keepSubscribed } = require("../redisSubscription");
 const CANAL_INVALIDATION = "paynoval:pricing:rules:invalidate";
 
 let cached = null;
@@ -177,15 +179,14 @@ function invalidateRuleCache({ diffuser = true } = {}) {
  * @param {object} [params.publisher]   Client Redis ordinaire, pour diffuser.
  * @param {object} [params.subscriber]  Client Redis DÉDIÉ, pour écouter.
  * @param {object} [params.logger]
- * @returns {{diffusion: boolean, abonnement: boolean, canal: string}} le régime EFFECTIF
+ * @returns {{diffusion: boolean, abonnement: boolean, canal: string, pret: Promise<boolean>}}
  */
 function initRuleCacheInvalidation({ publisher, subscriber, logger } = {}) {
   diffuseur = publisher || null;
+  let pret = Promise.resolve(false);
 
   if (subscriber && typeof subscriber.subscribe === "function") {
     try {
-      subscriber.subscribe(CANAL_INVALIDATION);
-
       subscriber.on("message", (canal) => {
         if (canal !== CANAL_INVALIDATION) return;
 
@@ -195,6 +196,19 @@ function initRuleCacheInvalidation({ publisher, subscriber, logger } = {}) {
       });
 
       abonne = true;
+      pret = keepSubscribed(subscriber, CANAL_INVALIDATION, {
+        onFailure: (err) => {
+          abonne = false;
+          logger?.warn?.(
+            `[pricing] abonnement à l'invalidation impossible (${err?.message || err}) — ` +
+              "CONSÉQUENCE : un prix changé ailleurs n'arrive ici qu'à l'expiration du cache, jusqu'au retour de Redis."
+          );
+        },
+        onLate: () => {
+          abonne = true;
+          viderCacheLocal();
+        },
+      });
     } catch (err) {
       abonne = false;
       logger?.warn?.(
@@ -207,6 +221,8 @@ function initRuleCacheInvalidation({ publisher, subscriber, logger } = {}) {
     diffusion: Boolean(diffuseur),
     abonnement: abonne,
     canal: CANAL_INVALIDATION,
+    /** Vrai seulement quand le serveur a confirmé : à attendre avant de l'annoncer. */
+    pret,
   };
 }
 

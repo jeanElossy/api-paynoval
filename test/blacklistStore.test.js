@@ -310,14 +310,15 @@ test("le gestionnaire est posé AVANT la souscription", async () => {
   const ordre = [];
 
   await store.subscribe({
-    on: () => ordre.push("on"),
+    on: (evenement) => ordre.push(evenement),
     async subscribe() {
       ordre.push("subscribe");
       return 1;
     },
   });
 
-  assert.deepEqual(ordre, ["on", "subscribe"]);
+  // `ready` : nouvel essai au retour de Redis (`services/redisSubscription.js`).
+  assert.deepEqual(ordre, ["message", "subscribe", "ready"]);
 });
 
 test("publier une invalidation ne LÈVE jamais", async () => {

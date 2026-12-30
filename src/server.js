@@ -1426,10 +1426,12 @@ async function bootstrap() {
         subscriber: pricingSubscriber,
         logger,
       });
+      // Confirmé par Redis avant d'être annoncé (règle B.6), comme la liste noire.
+      const abonne = await regime.pret;
 
       logger.info(
         `[pricing] invalidation des barèmes ${
-          regime.abonnement && regime.diffusion
+          abonne && regime.diffusion
             ? `par pub/sub (${regime.canal})`
             : "par TTL SEUL — une publication tarifaire mettra jusqu'à " +
               `${Math.round(
